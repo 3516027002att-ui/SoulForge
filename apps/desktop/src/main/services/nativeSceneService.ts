@@ -266,16 +266,19 @@ export function createNativeSceneService(options: NativeSceneServiceOptions) {
       const message = error instanceof Error ? error.message : '';
       switch (message) {
         case 'SCENE_StaleState': case 'SCENE_StaleFrame': case 'SCENE_StalePick': case 'SCENE_Closed':
+        case 'SCENE_Stale': case 'SCENE_Conflict':
           return reject('stale');
         case 'SCENE_Capacity': return reject('limit');
         case 'SCENE_Busy': return reject('busy');
         case 'SCENE_UnsupportedField': case 'SCENE_UnsupportedWeights': case 'SCENE_LockedInfluence':
+        case 'SCENE_Unsupported':
           return reject('unsupported-field');
         case 'SCENE_InvalidNumber': case 'SCENE_InvalidIdentity': case 'SCENE_InvalidLayout':
         case 'SCENE_InvalidCamera': case 'SCENE_InvalidPage': case 'SCENE_MotionSchema': case 'SCENE_InvalidMapSurface':
         case 'SCENE_InvalidClip': case 'SCENE_InvalidBoneSlot': case 'SCENE_MissingBone':
         case 'SCENE_InvalidRootPolicy': case 'SCENE_InvalidRootTrack': case 'SCENE_InvalidVectorLength':
         case 'SCENE_InvalidTransform': case 'SCENE_DuplicateBone': case 'SCENE_Cycle':
+        case 'SCENE_Empty': case 'SCENE_DuplicateField': case 'SCENE_InvalidValue':
           return reject('invalid');
         default: return reject('worker-failed');
       }

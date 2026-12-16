@@ -19,3 +19,6 @@ pub use skin::*;
 
 mod motion;
 pub use motion::*;
+
+mod cooperative;
+pub use cooperative::*;

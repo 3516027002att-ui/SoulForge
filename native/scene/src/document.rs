@@ -352,7 +352,7 @@ impl Transform {
     }
 
     // Only execute after checking that the field exists in immutable source data.
-    fn set(&mut self, field: Field, value: f32) {
+    pub(crate) fn set(&mut self, field: Field, value: f32) {
         match field {
             Field::Position(axis) => self.position[axis.index()] = value,
             Field::Rotation(axis) => {

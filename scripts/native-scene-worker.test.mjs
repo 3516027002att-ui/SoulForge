@@ -82,4 +82,7 @@ test('desktop worker opens a Rust projection, publishes a frame and parks its ex
   const hit = await ask({ kind: 'pick', lease: 'test', frame: geometryFrame.frame, sequence: '2', x: 20, y: 20 });
   assert.deepEqual(hit.state.pickedSurface, { faceSet: 9, frameDraw: 0, primitiveStart: 12, vertices: [0,1,2] });
   assert.equal(hit.state.dirty, true);
+  assert.deepEqual(await ask({ kind: 'rehearse-map', lease: 'test', stamp: hit.state.stamp }),
+    { kind: 'rehearsed-map', evidence: { fields: 1, appliedReadback: 1, restoredReadback: 1 } });
+  assert.deepEqual((await ask({ kind: 'draft', lease: 'test' })).changes.map(change => change.after), [0x41000000]);
 });

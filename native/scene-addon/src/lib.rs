@@ -43,6 +43,12 @@ pub struct NativeChange {
     pub before: u32,
     pub after: u32,
 }
+#[napi(object)]
+pub struct NativeRehearsal {
+    pub fields: u32,
+    pub applied_readback: u32,
+    pub restored_readback: u32,
+}
 
 #[napi(object)]
 #[derive(Clone)]
@@ -392,6 +398,21 @@ impl NativeScene {
             .as_ref()
             .map(SkinPreview::changes)
             .unwrap_or_default()
+    }
+
+    /// Uses a disposable app-owned receiver. No link to a game executable.
+    #[napi]
+    pub fn rehearse_map(&self, stamp: NativeStamp) -> Result<NativeRehearsal> {
+        if self.surface_ordinals.is_some() {
+            return Err(invalid("UnsupportedField"));
+        }
+        let checked = soulforge_scene::rehearse_map_draft(&self.scene, stamp.try_into()?)
+            .map_err(rejected)?;
+        Ok(NativeRehearsal {
+            fields: checked.fields as u32,
+            applied_readback: checked.applied_readback as u32,
+            restored_readback: checked.restored_readback as u32,
+        })
     }
 
     /// The host already established the exact MSB model reference and geometry

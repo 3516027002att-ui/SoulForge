@@ -2,7 +2,7 @@ import type {
   NativeMapSurfaceSource, NativeMotionFootRequest, NativeMotionResult,
   NativeSceneAction, NativeSceneBounds, NativeSceneCamera, NativeSceneChange, NativeSceneField,
   NativeSceneFrameStamp, NativeSceneKey, NativeSceneLayout, NativeSceneObject, NativeSceneRigDefinition,
-  NativeSceneStamp, NativeSceneState, NativeSkinChange, NativeSkinVertex
+  NativeSceneRehearsal, NativeSceneStamp, NativeSceneState, NativeSkinChange, NativeSkinVertex
 } from '@soulforge/shared';
 
 /** Trusted main -> worker only. The public schema never has a file/module path. */
@@ -53,6 +53,7 @@ export type NativeSceneWorkerValue =
   | { kind: 'ready'; state: NativeSceneState; total: number; bounds?: NativeSceneBounds }
   | { kind: 'parked' | 'presented' }
   | { kind: 'motion'; result: NativeMotionResult }
+  | { kind: 'rehearsed-map'; evidence: NativeSceneRehearsal }
   | { kind: 'list'; rows: NativeSceneObject[] }
   | { kind: 'frame'; frame: NativeSceneFrameStamp; rgba: Uint8Array }
   | { kind: 'state'; state: NativeSceneState }
@@ -78,6 +79,7 @@ export interface NativeSceneInstance {
   skinVertex(stamp: NativeSceneStamp, slot: number): NativeSkinVertex;
   skinRig(stamp: NativeSceneStamp): NativeSceneRigDefinition;
   installMapSurface(stamp: NativeSceneStamp, surface: NativeSceneSurface, source: NativeMapSurfaceSource): NativeSceneState;
+  rehearseMap(stamp: NativeSceneStamp): NativeSceneRehearsal;
   skinTransfer(stamp: NativeSceneStamp, slot: number, donor: number, receiver: number,
     units: number, locked: number[]): NativeSceneState;
   skinPose(stamp: NativeSceneStamp, bone: number, degrees: number): NativeSceneState;

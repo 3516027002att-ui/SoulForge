@@ -42,6 +42,7 @@ export interface NativeSkinVertex {
   lanes: Array<{ lane: number; weight: number; bone?: number; label?: string }>;
 }
 export interface NativeSkinChange { vertex: number; lane: number; bone: number; before: number; after: number }
+export interface NativeSceneRehearsal { fields: number; appliedReadback: number; restoredReadback: number }
 export interface NativeSceneRigDefinition {
   revision: string;
   bones: Array<{
@@ -148,6 +149,7 @@ export type NativeSceneRequest =
   | { kind: 'select'; lease: string; stamp: NativeSceneStamp; key: NativeSceneKey | null }
   | { kind: 'set'; lease: string; stamp: NativeSceneStamp; key: NativeSceneKey; field: NativeSceneField; value: number }
   | { kind: 'draft'; lease: string }
+  | { kind: 'rehearse-map'; lease: string; stamp: NativeSceneStamp }
   | { kind: 'skin-vertex'; lease: string; stamp: NativeSceneStamp; slot: number }
   | { kind: 'skin-rig'; lease: string; stamp: NativeSceneStamp }
   | { kind: 'skin-transfer'; lease: string; stamp: NativeSceneStamp; slot: number; donor: number; receiver: number; units: number; locked: number[] }
@@ -173,7 +175,8 @@ export type NativeSceneReply =
   | { ok: true; kind: 'state'; state: NativeSceneState }
   | { ok: true; kind: 'skin-vertex'; vertex: NativeSkinVertex }
   | { ok: true; kind: 'skin-rig'; rig: NativeSceneRigDefinition }
-  | { ok: true; kind: 'draft'; resource: string; revision: string; changes: NativeSceneChange[]; weights?: NativeSkinChange[] };
+  | { ok: true; kind: 'draft'; resource: string; revision: string; changes: NativeSceneChange[]; weights?: NativeSkinChange[] }
+  | { ok: true; kind: 'rehearsed-map'; evidence: NativeSceneRehearsal };
 
 function record(value: unknown): Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('native-scene-record');
@@ -258,7 +261,7 @@ export function decodeNativeSceneRequest(input: unknown): NativeSceneRequest {
     case 'present': return { kind, lease, frame: frame(r.frame) };
     case 'pick': return { kind, lease, frame: frame(r.frame), sequence: id(r.sequence), x: natural(r.x, 2048), y: natural(r.y, 2048) };
     case 'select': return { kind, lease, stamp: stamp(r.stamp), key: r.key === null ? null : key(r.key) };
-    case 'undo': case 'redo': case 'skin-rig': return { kind, lease, stamp: stamp(r.stamp) };
+    case 'undo': case 'redo': case 'skin-rig': case 'rehearse-map': return { kind, lease, stamp: stamp(r.stamp) };
     case 'skin-vertex': return { kind, lease, stamp: stamp(r.stamp), slot: natural(r.slot, 100_000) };
     case 'skin-pose': return { kind, lease, stamp: stamp(r.stamp), bone: natural(r.bone, 511), degrees: number(r.degrees) };
     case 'skin-transfer': {

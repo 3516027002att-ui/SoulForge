@@ -8,6 +8,24 @@ import { assembleNativeMotionTarget, decodeNativeMotionCapturedSource } from '..
 const cli = fileURLToPath(new URL('../tools/soulforge-cli/sfcli.mjs', import.meta.url));
 const sample = fileURLToPath(new URL('../testdata/scene/motion-project-sample.json', import.meta.url));
 
+test('sfcli rehearses a prepared map in a throwaway scene and restores its encoded value', () => {
+  const key = { family: 'part', offset: '528' };
+  const project = { schema: 1, source: { mount: 'sample', resource: 'synthetic-map', layer: 'project', revision: 'initial' },
+    objects: [{ key, label: 'part', position: [0, 0, 0] }], edits: [{ key, field: 'position-x', value: 8 }] };
+  const run = spawnSync(process.execPath, [cli, 'scene', 'rehearse', '-'], {
+    input: JSON.stringify(project), encoding: 'utf8', timeout: 10000,
+  });
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(JSON.parse(run.stdout), { kind: 'offline-map-rehearsal', revision: 'initial',
+    fields: 1, appliedReadback: 1, restoredReadback: 1 });
+  project.source.layer = 'base';
+  const out = spawnSync(process.execPath, [cli, 'scene', 'rehearse', '-'], {
+    input: JSON.stringify(project), encoding: 'utf8', timeout: 10000,
+  });
+  assert.equal(out.status, 1);
+  assert.match(out.stderr, /SCENE_RehearsalSchema/);
+});
+
 test('sfcli evaluates the same native retarget operation without opening the game or a workspace', () => {
   const run = spawnSync(process.execPath, [cli, 'scene', 'retarget', sample], { encoding: 'utf8', timeout: 10000 });
   assert.equal(run.status, 0, run.stderr);

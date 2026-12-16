@@ -171,6 +171,24 @@ export function NativeMapPanel({ invoke, resource, label, exit, mode = 'map' }: 
     });
   }
 
+  async function rehearseDraft(): Promise<void> {
+    if (!opened || !state?.dirty || mutating.current) return;
+    const here = generation.current;
+    mutating.current = true;
+    setBusy(true);
+    try {
+      const result = await send({ kind: 'rehearse-map', lease: opened.lease, stamp: state.stamp });
+      if (here !== generation.current) return;
+      if (!result.ok) { fail(result.code); return; }
+      if (result.kind !== 'rehearsed-map') { fail('worker-failed'); return; }
+      const e = result.evidence;
+      setMessage(`离线副本：已核对 ${e.appliedReadback}/${e.fields} 项变更，恢复后核对 ${e.restoredReadback}/${e.fields} 项。当前草稿保留。`);
+    } finally {
+      mutating.current = false;
+      setBusy(false);
+    }
+  }
+
   async function discard(lease: string): Promise<void> {
     const here = generation.current;
     const reply = await send({ kind: 'discard', lease });
@@ -214,6 +232,9 @@ export function NativeMapPanel({ invoke, resource, label, exit, mode = 'map' }: 
           onClick={() => { void mutate({ kind: 'redo', lease: opened.lease, stamp: state.stamp }); }}>重做</button>}
         <button type="button" className="button" disabled={!state.dirty}
           onClick={() => showDraft(opened.lease)}>查看草稿</button>
+        {mode === 'map' && <button type="button" className="button" disabled={busy || !state.dirty}
+          title="只在本工具的临时副本应用并恢复，不连接游戏"
+          onClick={() => void rehearseDraft()}>离线副本预演</button>}
       </>}
     </div>}
     columns={[

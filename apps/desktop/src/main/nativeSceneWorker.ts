@@ -75,6 +75,7 @@ function dispatch(command: NativeSceneWorkerCommand): NativeSceneWorkerValue {
   switch (command.kind) {
     case 'install-map-surface': return { kind: 'state', state: scene.installMapSurface(command.stamp,
       toNativeSurface(command.projection.surface), command.projection.source) };
+    case 'rehearse-map': return { kind: 'rehearsed-map', evidence: scene.rehearseMap(command.stamp) };
     case 'list': return { kind: 'list', rows: scene.list(command.first, command.size) };
     case 'frame': {
       const frame = scene.frame(command.layout, command.camera);

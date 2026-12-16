@@ -177,6 +177,7 @@ function printUsage() {
   search-param <query> [表...]  快捷：search_param_rows
   read-param <table> <rowId> <f1,f2>  快捷：read_param_fields
   scene retarget <方案.json|->  使用原生动作内核预览（无需工作区，仅输出 JSON）
+  scene rehearse <草稿.json|->  在临时场景副本预演并复原（无需工作区，仅输出 JSON）
 
 选项:
   --workspace <path>           Mod 工作区（必填）

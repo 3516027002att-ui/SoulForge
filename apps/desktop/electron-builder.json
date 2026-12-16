@@ -63,8 +63,7 @@
       "to": "native",
       "filter": [
         "better_sqlite3.node",
-        "better_sqlite3.json",
-        "scene_engine.node"
+        "better_sqlite3.json"
       ]
     },
     {
