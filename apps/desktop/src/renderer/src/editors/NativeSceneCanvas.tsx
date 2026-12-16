@@ -36,6 +36,9 @@ export function NativeSceneCanvas(props: Props): ReactElement {
   } | undefined>(undefined);
   const [layout, setLayout] = useState<(NativeSceneLayout & { cssWidth: number; cssHeight: number })>();
   const requested = useRef(0);
+  const rendering = useRef(false);
+  const waiting = useRef<(() => Promise<void>) | undefined>(undefined);
+
 
   useEffect(() => {
     const element = canvasRef.current;
@@ -70,12 +73,23 @@ export function NativeSceneCanvas(props: Props): ReactElement {
     let stopped = false;
     const request = ++requested.current;
     displayed.current = undefined;
-    // A column drag or fast zoom replaces work still waiting for this paint.
-    const animation = requestAnimationFrame(() => {
-      void (async () => {
+    function renderLatest(): void {
+      const next = waiting.current;
+      if (rendering.current || !next) return;
+      waiting.current = undefined;
+      rendering.current = true;
+      const finish = () => {
+        rendering.current = false;
+        renderLatest();
+      };
+      void next().then(finish, finish);
+    }
+    const stillCurrent = () => !stopped && requested.current === request;
+    const render = async () => {
+      try {
         const { width, height, epoch } = layout;
         const reply = await send({ kind: 'frame', lease, layout: { width, height, epoch }, camera });
-        if (stopped || requested.current !== request) return;
+        if (!stillCurrent()) return;
         if (!reply.ok) { whenError(reply.code); return; }
         if (reply.kind !== 'frame' || reply.frame.layout.epoch !== epoch || reply.frame.state.serial !== serial ||
             !(reply.rgba instanceof Uint8Array) || reply.rgba.byteLength !== width * height * 4) {
@@ -91,14 +105,26 @@ export function NativeSceneCanvas(props: Props): ReactElement {
         context.putImageData(new ImageData(rgba, width, height), 0, 0);
         // Bind input only after the paint was handed off and the source accepted that exact frame.
         const accepted = await send({ kind: 'present', lease, frame: reply.frame });
-        if (stopped || requested.current !== request) return;
+        if (!stillCurrent()) return;
         if (!accepted.ok) { whenError(accepted.code); return; }
         if (accepted.kind === 'presented') {
           displayed.current = { stamp: reply.frame, cssWidth: layout.cssWidth, cssHeight: layout.cssHeight };
         }
-      })();
+      } catch {
+        if (stillCurrent()) whenError('worker-failed');
+      }
+    };
+    const animation = requestAnimationFrame(() => {
+      // Keep frame and present together. Never enqueue per-frame IPC behind
+      // an outstanding render: replace the one waiting job instead.
+      waiting.current = render;
+      renderLatest();
     });
-    return () => { stopped = true; cancelAnimationFrame(animation); };
+    return () => {
+      stopped = true;
+      cancelAnimationFrame(animation);
+      if (waiting.current === render) waiting.current = undefined;
+    };
   }, [camera, layout, lease, send, serial, whenError]);
 
   function click(event: MouseEvent<HTMLCanvasElement>): void {
