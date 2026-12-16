@@ -186,12 +186,16 @@ export function App(): ReactElement {
     emevd: resetEventDocument,
     msb: () => {
       resetMapDocument();
+      setNativeMapMode(false);
       // Cross-domain opening failure shares the existing unified reset boundary.
       setLastOpenFailure(null);
     },
     tae: resetTaeDocument,
     esd: resetEsdDocument,
-    flver: resetFlverDocument
+    flver: () => {
+      resetFlverDocument();
+      setNativeMeshMode(false);
+    }
   }), []);
   const editorProjection = useEditorProjection({ navigation, document: resourceDocument, workspace, files, allFiles, fmgLive, bridge });
   const { activeEditor, showBnd4Workbench, paramWorkbenchFile, showTextWorkbench, fmgPanelLive, showEventWorkbench, showEditorWelcome } = editorProjection;

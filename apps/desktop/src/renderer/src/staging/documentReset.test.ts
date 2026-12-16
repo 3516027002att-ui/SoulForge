@@ -129,6 +129,13 @@ describe('复位登记表与 App.tsx 的双向对账', () => {
     );
   });
 
+  it('切换资源走同一处复位，关闭地图和网格的 Rust 视图', () => {
+    const source = readAppSource();
+    assert.ok(selectionDelegateHasReset(source));
+    assert.match(source, /msb: \(\) => \{[^}]*setNativeMapMode\(false\)/);
+    assert.match(source, /flver: \(\) => \{[^}]*setNativeMeshMode\(false\)/);
+  });
+
   it('整体覆盖判定为 ok', () => {
     assert.equal(assertDocumentResetCoverage(readAppSource()).ok, true);
   });

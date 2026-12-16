@@ -114,6 +114,7 @@ export const DOCUMENT_STATE_SETTERS: Readonly<Record<DocumentFamily, readonly st
       'setMsbLive',
       'setMsbSourceHashState',
       'setMsbResetEpoch',
+      'setNativeMapMode',
       // S15/S19 失败面：跨资源族的「最近一次资源打开失败」记录。挂在 msb 族下
       // 只是登记槽位，复位动作会把它一并清空——切换工作区/文件后，旧资源的
       // 失败不得再进工作台显示或 Agent 元数据。
@@ -121,7 +122,7 @@ export const DOCUMENT_STATE_SETTERS: Readonly<Record<DocumentFamily, readonly st
     ]),
     tae: Object.freeze(['setTaeData']),
     esd: Object.freeze(['setEsdData']),
-    flver: Object.freeze(['setFlverData'])
+    flver: Object.freeze(['setFlverData', 'setNativeMeshMode'])
   });
 
 /**
@@ -173,6 +174,7 @@ export interface ResetCoverageReport {
 export const NON_DOCUMENT_SETTERS: Readonly<Record<string, string>> = Object.freeze({
   setUpdateState: 'GitHub Release 更新状态，不属于资源文档态',
   setUpdateActionBusy: '更新操作进行态，由更新按钮 promise 清理',
+  setNativeSceneAvailable: 'Rust 模块由桌面宿主提供，切换文件不改变该能力',
   setRagModelStatus: '本地 RAG 模型状态，属于应用能力状态而非资源文档态',
   setWorkspace: '工作区扫描结果，由 openWorkspace 自己赋值',
   setWorkspaceIndexing: '工作区级后台索引进度，由会话 token 和轮询生命周期管理，不属于资源文档态',

@@ -17,6 +17,9 @@ let cachedRuntime: RendererRuntime | null = null;
  * 不依赖 user-agent 或 URL。
  */
 export function getRendererRuntime(): RendererRuntime {
+  // Server-side rendering has no preload. Do not cache its fallback over a
+  // later renderer call that can actually inspect the Window.
+  if (typeof window === 'undefined') return { kind: 'browser-preview', bridge: null };
   if (cachedRuntime) return cachedRuntime;
   const candidate = window.soulforge;
   if (
