@@ -11,3 +11,6 @@
 .native-map-properties form { display: flex; align-items: center; gap: .25rem; margin-bottom: .4rem; }
 .native-map-properties form label { flex: 1; min-width: 0; }
 .native-map-properties input, .native-map-properties textarea { max-width: 100%; width: 100%; }
+
+.native-map-transform { min-inline-size: 0; margin: .45rem 0; padding: .35rem; }
+.native-map-transform form:last-child { margin-bottom: 0; }

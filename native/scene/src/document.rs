@@ -197,6 +197,14 @@ impl Scene {
         self.advance()
     }
 
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
     pub fn is_dirty(&self) -> bool {
         !self.dirty.is_empty()
     }

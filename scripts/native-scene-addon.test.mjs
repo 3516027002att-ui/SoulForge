@@ -230,3 +230,23 @@ test('geometry admission charges every placed copy and evicts whole models witho
   assert.equal(scene.select(old.stamp, keys[11]).mapSurface.modelOffset, '911');
   assert.equal(scene.undo(scene.state().stamp).dirty, false);
 });
+
+test('the undo cursor survives an edit back to the original value and redo tracks branching', () => {
+  const scene = make();
+  const first = scene.select(scene.state().stamp, LEFT);
+  assert.equal(first.canUndo, false);
+  assert.equal(first.canRedo, false);
+  const edited = scene.set(first.stamp, LEFT, 'rotation-y', 90);
+  const clean = scene.set(edited.stamp, LEFT, 'rotation-y', 0);
+  assert.equal(clean.dirty, false);
+  assert.equal(clean.canUndo, true);
+  const undo = scene.undo(clean.stamp);
+  assert.equal(undo.selected.rotationDegrees[1], 90);
+  assert.equal(undo.canRedo, true);
+  const branch = scene.set(undo.stamp, LEFT, 'scale-z', -1);
+  assert.equal(branch.canRedo, false);
+  assert.deepEqual(scene.draft().map(row => [row.field, row.before, row.after]),
+    [['rotation-y', 0, 0x42b40000], ['scale-z', 0x3f800000, 0xbf800000]]);
+  const rehearsal = scene.rehearseMap(branch.stamp);
+  assert.deepEqual(rehearsal, { fields: 2, appliedReadback: 2, restoredReadback: 2 });
+});

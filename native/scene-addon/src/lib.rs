@@ -33,6 +33,8 @@ pub struct NativeState {
     pub stamp: NativeStamp,
     pub selected: Option<NativeObject>,
     pub dirty: bool,
+    pub can_undo: bool,
+    pub can_redo: bool,
 }
 #[napi(object)]
 pub struct NativeBounds {
@@ -314,6 +316,8 @@ impl NativeScene {
                 .and_then(|key| self.scene.object(key))
                 .map(Into::into),
             dirty: self.scene.is_dirty() || self.skin.as_ref().is_some_and(SkinPreview::is_dirty),
+            can_undo: self.scene.can_undo(),
+            can_redo: self.scene.can_redo(),
         }
     }
 

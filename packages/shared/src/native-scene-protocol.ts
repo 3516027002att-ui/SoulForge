@@ -24,6 +24,8 @@ export interface NativeSceneState {
   stamp: NativeSceneStamp;
   selected?: NativeSceneObject;
   dirty: boolean;
+  canUndo: boolean;
+  canRedo: boolean;
   skinAvailable?: boolean;
   pickedSurface?: { faceSet: number; primitiveStart: number; frameDraw: number; vertices: number[]; mapIdentity?: NativeMapSurfaceSource };
   mapSurface?: NativeMapSurfaceSource;

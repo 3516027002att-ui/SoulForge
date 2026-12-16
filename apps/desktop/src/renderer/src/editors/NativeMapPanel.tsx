@@ -12,6 +12,11 @@ import './NativeMapPanel.css';
 type Opened = Extract<NativeSceneReply, { ok: true; kind: 'opened' }>;
 const PAGE_SIZE = 64;
 const AXES = ['x', 'y', 'z'] as const;
+const TRANSFORMS = [
+  { prefix: 'position', label: '位置', property: 'position' },
+  { prefix: 'rotation', label: '旋转（度）', property: 'rotationDegrees' },
+  { prefix: 'scale', label: '缩放', property: 'scale' },
+] as const;
 const LABELS: Record<string, string> = {
   unavailable: '未安装或无法加载 Rust 预览模块。可返回原视口。',
   invalid: '该输入不符合当前场景或字段范围。',
@@ -234,9 +239,9 @@ export function NativeMapPanel({ invoke, resource, label, exit, mode = 'map' }: 
         <button className="button">打开网格</button>
       </form>}
       {opened && state && (mode === 'map' || state.skinAvailable) && <>
-        <button type="button" className="button" disabled={busy || !state.dirty}
+        <button type="button" className="button" disabled={busy || !(mode === 'map' ? state.canUndo : state.dirty)}
           onClick={() => { void mutate({ kind: 'undo', lease: opened.lease, stamp: state.stamp }); }}>撤销</button>
-        {mode === 'map' && <button type="button" className="button" disabled={busy}
+        {mode === 'map' && <button type="button" className="button" disabled={busy || !state.canRedo}
           onClick={() => { void mutate({ kind: 'redo', lease: opened.lease, stamp: state.stamp }); }}>重做</button>}
         <button type="button" className="button" disabled={!state.dirty}
           onClick={() => showDraft(opened.lease)}>查看草稿</button>
@@ -283,7 +288,7 @@ export function NativeMapPanel({ invoke, resource, label, exit, mode = 'map' }: 
         </div>,
       },
       {
-        id: 'native-map-properties', title: mode === 'model' ? '原面信息' : '位置', initialWidth: 254, minWidth: 151,
+        id: 'native-map-properties', title: mode === 'model' ? '原面信息' : '变换', initialWidth: 254, minWidth: 151,
         children: <div className="native-map-properties">
           {!current && <p>在左栏或画面选择对象</p>}
           {mode === 'map' && current && <><p>{current.label || '未命名'} · {current.key.offset}</p>
@@ -292,17 +297,23 @@ export function NativeMapPanel({ invoke, resource, label, exit, mode = 'map' }: 
             {state?.mapSurface?.part.offset === current.key.offset && current.key.family === 'part' && <p>
               原模型槽 {state.mapSurface.modelOffset}
             </p>}
-            {AXES.map((axis, index) => {
-              const field = `position-${axis}` as const;
-              const fieldId = `${currentId}:${field}`;
-              const value = current.position[index];
-              if (value === undefined) return null;
-              return <form key={fieldId} onSubmit={event => confirmField(event, field, fieldId)}>
-                <label>{axis.toUpperCase()} <input aria-label={`${axis.toUpperCase()} 位置`} inputMode="decimal"
-                  value={input[fieldId] ?? fieldText(value)} maxLength={48}
-                  onChange={event => { const text = event.target.value; setInput(prior => ({ ...prior, [fieldId]: text })); }} /></label>
-                <button className="button" disabled={busy || input[fieldId] === undefined}>应用</button>
-              </form>;
+            {TRANSFORMS.map(({ prefix, label: groupLabel, property }) => {
+              const vector = current[property];
+              if (!vector) return null;
+              return <fieldset key={prefix} className="native-map-transform">
+                <legend>{groupLabel}</legend>
+                {AXES.map((axis, index) => {
+                  const field = `${prefix}-${axis}` as const;
+                  const fieldId = `${currentId}:${field}`;
+                  const direction = axis.toUpperCase();
+                  return <form key={fieldId} onSubmit={event => confirmField(event, field, fieldId)}>
+                    <label>{direction} <input aria-label={`${direction} ${groupLabel}`} inputMode="decimal"
+                      value={input[fieldId] ?? fieldText(vector[index]!)} maxLength={48}
+                      onChange={event => { const value = event.target.value; setInput(prior => ({ ...prior, [fieldId]: value })); }} /></label>
+                    <button className="button" disabled={busy || input[fieldId] === undefined}>应用</button>
+                  </form>;
+                })}
+              </fieldset>;
             })}
           </>}
 
