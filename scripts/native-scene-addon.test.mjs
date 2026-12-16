@@ -142,6 +142,73 @@ test('material preview uses original UV without changing raw FLVER or skin draft
   assert.deepEqual(scene.draft(), []);
 });
 
+test('a portable map draft joins separate sessions atomically and one undo keeps the recipient’s edits', () => {
+  const map = { resource: 'file://map/MapStudio/m10_00_00_00.msb.dcx', layer: 'overlay',
+    revision: '1'.repeat(64), outerRevision: '2'.repeat(64) };
+  const part = { family: 'part', offset: '9007199254740993' };
+  const region = { ...part, family: 'region' };
+  const rows = [part, region].map(key => ({ key, label: 'private name', position: [1, -0, 0] }));
+  const a = new NativeScene({ ...map, mount: 'sender' }, rows);
+  const b = new NativeScene({ ...map, mount: 'receiver' }, [...rows].reverse());
+  a.set(a.state().stamp, part, 'position-x', 4);
+  a.set(a.state().stamp, region, 'position-y', 0);
+  a.set(a.state().stamp, region, 'position-z', 2);
+  const draft = JSON.parse(JSON.stringify(a.exportMapDraft(a.state().stamp)));
+  assert.deepEqual(draft, { kind: 'soulforge-map-draft', schema: 1, source: map, changes: [
+    { key: part, field: 'position-x', before: 0x3f800000, after: 0x40800000 },
+    { key: region, field: 'position-y', before: 0x80000000, after: 0 },
+    { key: region, field: 'position-z', before: 0, after: 0x40000000 },
+  ] });
+  b.set(b.state().stamp, part, 'position-x', 4);
+  b.set(b.state().stamp, part, 'position-z', 5);
+  const local = b.draft();
+  const initial = b.state();
+  assert.deepEqual(b.reviewMapDraft(initial.stamp, draft), [0x40800000, 0x80000000, 0]);
+  assert.deepEqual(b.state(), initial);
+  const image = b.frame({ epoch: '1', width: 40, height: 32 },
+    { center: [1, 0, 0], yawRadians: 0, pitchRadians: 0, pixelsPerUnit: 5 });
+  b.present(image.stamp);
+  const joined = b.applyMapDraft(initial.stamp, draft);
+  assert.equal(joined.stamp.serial, '3');
+  assert.deepEqual(b.list(0, 2).map(r => r.position), [[1, 0, 2], [4, -0, 5]]);
+  assert.throws(() => b.pick(image.stamp, '1', 20, 16), /StaleFrame/);
+  assert.throws(() => b.applyMapDraft(initial.stamp, draft), /StaleState/);
+  assert.deepEqual(b.applyMapDraft(joined.stamp, draft), joined);
+  const undone = b.undo(joined.stamp);
+  assert.deepEqual(b.draft(), local);
+  assert.equal(undone.canRedo, true);
+  assert.deepEqual(b.list(0, 1)[0].position, [1, -0, 0]);
+  const redone = b.redo(undone.stamp);
+  assert.deepEqual(b.list(0, 1)[0].position, [1, 0, 2]);
+  assert.equal(b.rehearseMap(redone.stamp).restoredReadback, 4);
+});
+
+test('a conflict at the last field or a forged source never partially applies or clears redo', () => {
+  const a = make();
+  a.set(a.state().stamp, LEFT, 'position-x', 2);
+  a.set(a.state().stamp, RIGHT, 'rotation-y', 90);
+  const draft = a.exportMapDraft(a.state().stamp);
+  const b = make();
+  b.set(b.state().stamp, RIGHT, 'rotation-y', 45);
+  b.set(b.state().stamp, LEFT, 'position-z', 1);
+  const initial = b.undo(b.state().stamp);
+  assert.deepEqual(b.reviewMapDraft(initial.stamp, draft), [0xbf800000, 0x42340000]);
+  assert.throws(() => b.applyMapDraft(initial.stamp, draft), /Conflict/);
+  for (const wrong of [{ revision: 'v2' }, { outerRevision: undefined }, { resource: 'different' }, { layer: 'base' }]) {
+    assert.throws(() => b.reviewMapDraft(initial.stamp, { ...draft, source: { ...draft.source, ...wrong } }), /Stale/);
+  }
+  const [first, last] = draft.changes;
+  for (const changes of [[], [first, first], [first, { ...last, before: 0x80000000 }],
+    [first, { ...last, after: 0x7f800000 }], [first, { ...last, after: 0x100000000 }],
+    [first, { ...last, after: 1.5 }], [first, { ...last, key: { ...RIGHT, family: 'model' } }]]) {
+    assert.throws(() => b.reviewMapDraft(initial.stamp, { ...draft, changes }));
+  }
+  assert.deepEqual(b.state(), initial);
+  assert.deepEqual(b.list(0, 1)[0].position, [-1, -0, 0]);
+  assert.equal(b.redo(initial.stamp).dirty, true);
+  assert.equal(b.list(0, 1)[0].position[2], 1);
+});
+
 function mapChunk(part, modelOffset, mesh = 0, x = 0, revision = 'a') {
   const positions = Buffer.alloc(36);
   [x - .4, -.5, 0, x + .4, -.5, 0, x, .5, 0].forEach((value, i) => positions.writeFloatLE(value, i * 4));

@@ -4,7 +4,7 @@ import type {
   NativeSceneInstance, NativeSceneSource, NativeSceneSurface, NativeSceneWorkerCommand, NativeSceneWorkerReply,
   NativeSceneWorkerValue, NativeTextureInstance
 } from './nativeSceneWorkerTypes.js';
-import { NATIVE_MOTION_PROJECT_MAX_BYTES, type NativeMotionFootRequest, type NativeMotionResult,
+import { decodeNativeMapDraft, NATIVE_MOTION_PROJECT_MAX_BYTES, type NativeMotionFootRequest, type NativeMotionResult,
   type NativeSceneObject } from '@soulforge/shared';
 
 interface NativeMotionInstance { sample(times: number[], foot?: NativeMotionFootRequest): NativeMotionResult }
@@ -96,6 +96,9 @@ function dispatch(command: NativeSceneWorkerCommand): NativeSceneWorkerValue {
       command.chunks.map(chunk => ({ ...chunk, surface: toNativeSurface(chunk.surface) })), command.peers) };
     case 'install-map-surface': return { kind: 'state', state: scene.installMapSurface(command.stamp,
       toNativeSurface(command.projection.surface), command.projection.source) };
+    case 'map-draft-export': return { kind: 'map-draft', draft: decodeNativeMapDraft(scene.exportMapDraft(command.stamp)) };
+    case 'map-draft-review': return { kind: 'map-draft-review', current: scene.reviewMapDraft(command.stamp, command.draft) };
+    case 'map-draft-apply': return { kind: 'state', state: scene.applyMapDraft(command.stamp, command.draft) };
     case 'rehearse-map': return { kind: 'rehearsed-map', evidence: scene.rehearseMap(command.stamp) };
     case 'material-preview': {
       const input = command.input;

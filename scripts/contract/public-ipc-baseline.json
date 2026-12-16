@@ -52,6 +52,7 @@
     "readFmgTablePage",
     "applyFmgMutation",
     "readMsbDocument",
+    "nativeSceneCommand",
     "readTaeDocument",
     "readTaeTemplateCatalog",
     "readTaeEventParams",
@@ -1158,6 +1159,24 @@
       }
     },
     {
+      "name": "nativeSceneCommand",
+      "parameterCount": 1,
+      "provided": {
+        "channel": "scene.nativeCommand",
+        "args": [
+          "arg-0"
+        ]
+      },
+      "omitted": {
+        "channel": "scene.nativeCommand",
+        "args": [
+          {
+            "$undefined": true
+          }
+        ]
+      }
+    },
+    {
       "name": "readTaeDocument",
       "parameterCount": 2,
       "provided": {
@@ -1253,7 +1272,7 @@
     },
     {
       "name": "readTaeAnimationClip",
-      "parameterCount": 9,
+      "parameterCount": 10,
       "provided": {
         "channel": "resource.readTaeAnimationClip",
         "args": [
@@ -1265,12 +1284,16 @@
           "arg-5",
           "arg-6",
           "arg-7",
-          "arg-8"
+          "arg-8",
+          "arg-9"
         ]
       },
       "omitted": {
         "channel": "resource.readTaeAnimationClip",
         "args": [
+          {
+            "$undefined": true
+          },
           {
             "$undefined": true
           },
@@ -3270,6 +3293,12 @@
       ],
       "result": "Promise<unknown>"
     },
+    "nativeSceneCommand": {
+      "parameters": [
+        "request: NativeSceneRequest"
+      ],
+      "result": "Promise<NativeSceneReply>"
+    },
     "readTaeDocument": {
       "parameters": [
         "sourceUri: string",
@@ -3309,7 +3338,8 @@
         "taeEntryIndex?: number",
         "taeEntryId?: number",
         "taeEntryName?: string",
-        "taeGroup?: string"
+        "taeGroup?: string",
+        "nativeMotionProjection?: boolean"
       ],
       "result": "Promise<unknown>"
     },

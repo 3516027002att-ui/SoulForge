@@ -66,6 +66,71 @@ fn sandbox_rehearsal_observes_new_and_restored_bits_without_consuming_the_editor
 }
 
 #[test]
+fn sharing_merges_disjoint_changes_as_one_history_entry_and_preserves_local_bits() {
+    let mut receiver = scene();
+    receiver.set(receiver.stamp(), A, X, 0.0).unwrap();
+    let local = receiver.draft_changes();
+    let mut sender = scene();
+    sender.set(sender.stamp(), B, Y, 9.0).unwrap();
+    sender.set(sender.stamp(), A, X, 0.0).unwrap();
+    sender.set(sender.stamp(), A, Y, 8.0).unwrap();
+    let mut draft = FrozenMapDraft::capture(&sender, sender.stamp()).unwrap();
+    assert_eq!(receiver.apply_map_draft(&draft), Err(RehearsalError::Stale));
+    let before = receiver.stamp();
+    // Portable drafts are rebound by the host only to the current receiver.
+    draft.edit = before;
+    assert_eq!(
+        receiver.review_map_draft(&draft).unwrap(),
+        [0, 3f32.to_bits(), 3f32.to_bits()]
+    );
+    assert_eq!(receiver.stamp(), before);
+    assert_eq!(receiver.apply_map_draft(&draft), Ok(2));
+    assert_eq!(receiver.stamp().serial, before.serial + 1);
+    assert_eq!(receiver.draft_changes(), sender.draft_changes());
+    let after = receiver.stamp();
+    draft.edit = after;
+    assert_eq!(receiver.apply_map_draft(&draft), Ok(0));
+    assert_eq!(receiver.stamp(), after);
+    receiver.undo(after).unwrap();
+    assert_eq!(receiver.draft_changes(), local);
+    draft.edit = receiver.stamp();
+    draft.changes.last_mut().unwrap().before = 0;
+    assert_eq!(
+        receiver.apply_map_draft(&draft),
+        Err(RehearsalError::Conflict)
+    );
+    assert_eq!(receiver.draft_changes(), local);
+    assert!(receiver.redo(draft.edit).unwrap());
+    assert_eq!(receiver.draft_changes(), sender.draft_changes());
+}
+
+#[test]
+fn diverging_local_fields_block_the_entire_batch_even_after_review() {
+    let mut receiver = scene();
+    let mut sender = scene();
+    sender.set(sender.stamp(), A, X, 4.0).unwrap();
+    sender.set(sender.stamp(), B, Y, 9.0).unwrap();
+    let mut draft = FrozenMapDraft::capture(&sender, sender.stamp()).unwrap();
+    draft.edit = receiver.stamp();
+    assert!(receiver.review_map_draft(&draft).is_ok());
+    receiver.set(receiver.stamp(), B, Y, 8.0).unwrap();
+    assert_eq!(receiver.apply_map_draft(&draft), Err(RehearsalError::Stale));
+    draft.edit = receiver.stamp();
+    assert_eq!(
+        receiver.review_map_draft(&draft).unwrap(),
+        [0x80000000, 8f32.to_bits()]
+    );
+    assert_eq!(
+        receiver.apply_map_draft(&draft),
+        Err(RehearsalError::Conflict)
+    );
+    assert_eq!(receiver.stamp(), draft.edit);
+    assert_eq!(receiver.draft_changes().len(), 1);
+    receiver.undo(receiver.stamp()).unwrap();
+    assert!(!receiver.is_dirty());
+}
+
+#[test]
 fn a_late_comparison_failure_changes_neither_field() {
     let mut scene = scene();
     scene.set(scene.stamp(), A, X, 4.0).unwrap();

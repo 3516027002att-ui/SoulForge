@@ -2,6 +2,34 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildNativeMapPlacement, getNativeMapRevision, selectNativeMapAsset } from '../apps/desktop/src/main/nativeSceneMapProjection.ts';
 
+import { decodeNativeSceneRequest } from '../packages/shared/src/native-scene-protocol.ts';
+
+test('desktop exchange accepts bounded map bits without granting path, mount or writer authority', () => {
+  const source = { resource: 'file://map/MapStudio/m10_00_00_00.msb.dcx', layer: 'base', revision: 'a'.repeat(64) };
+  const key = { family: 'region', offset: '9007199254740993' };
+  const change = { key, field: 'position-z', before: 0x80000000, after: 0 };
+  const draft = { kind: 'soulforge-map-draft', schema: 1, source, changes: [change] };
+  const request = { kind: 'map-draft-review', lease: 'one', stamp: { scene: '2', serial: '1' }, draft };
+  assert.deepEqual(decodeNativeSceneRequest(request), request);
+  assert.deepEqual(decodeNativeSceneRequest({ ...request, kind: 'map-draft-apply' }), { ...request, kind: 'map-draft-apply' });
+  for (const invalid of [
+    { ...draft, source: { ...source, mount: 'different-session' } },
+    { ...draft, source: { ...source, outerRevision: 'wrong' } },
+    { ...draft, source: { ...source, resource: 'file:///absolute/map.msb' } },
+    { ...draft, source: { ...source, resource: 'file://map/%2e%2e/other.msb' } },
+    { ...draft, source: { ...source, resource: 'file://C:/map.msb' } },
+    { ...draft, output: 'another-file' }, { ...draft, schema: 2 }, { ...draft, changes: [] },
+    { ...draft, changes: [change, change] },
+    { ...draft, changes: [{ ...change, key: { ...key, family: 'model' } }] },
+    { ...draft, changes: [{ ...change, key: { ...key, offset: '18446744073709551616' } }] },
+    { ...draft, changes: [{ ...change, after: -1 }] },
+    { ...draft, changes: [{ ...change, after: 1.25 }] },
+    { ...draft, changes: [{ ...change, after: 0x7fc00000 }] },
+    { ...draft, changes: [{ ...change, after: 0x80000000 }] },
+    { ...draft, changes: Array.from({ length: 4097 }, (_, i) => ({ ...change, key: { ...key, offset: String(i + 1) } })) },
+  ]) assert.throws(() => decodeNativeSceneRequest({ ...request, draft: invalid }));
+});
+
 const exact = (offset, x) => ({
   nativeOffset: offset, name: 'same', positionEvidence: true, posX: x, posY: 0, posZ: -0,
   rotX: 0, rotY: 90, rotZ: 0, scaleX: 1, scaleY: 2, scaleZ: -1,

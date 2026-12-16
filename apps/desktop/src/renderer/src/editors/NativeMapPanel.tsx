@@ -5,6 +5,7 @@ import type {
 } from '@soulforge/shared';
 import { WorkbenchLayout } from '../workbench/WorkbenchLayout.js';
 import { NativeSceneCanvas, type NativeSceneDispatch } from './NativeSceneCanvas.js';
+import { NativeMapDraftExchange } from './NativeMapDraftExchange.js';
 import { NativeSkinControls } from './NativeSkinControls.js';
 import { NativeMaterialPreview } from './NativeMaterialPreview.js';
 import './NativeMapPanel.css';
@@ -69,13 +70,14 @@ export function NativeMapPanel({ invoke, resource, label, exit, mode = 'map' }: 
   const [page, setPage] = useState(0);
   const [camera, setCamera] = useState<NativeSceneCamera>(() => fit());
   const [draftText, setDraftText] = useState<string>();
+  const [exchange, setExchange] = useState(false);
   const [input, setInput] = useState<Record<string, string>>({});
   const fail = useCallback((code: string) => setMessage(signal(code)), []);
 
   useEffect(() => {
     const here = ++generation.current;
     setOpened(undefined); setState(undefined); setPending(undefined); setConfirmDiscard(false);
-    setPage(0); setRows([]); setDraftText(undefined); setInput({});
+    setPage(0); setRows([]); setDraftText(undefined); setInput({}); setExchange(false);
     setMessage('正在打开 Rust 场景…');
     const intent: NativeSceneRequest = mode === 'model' ? { kind: 'open-model', resource, mesh } : { kind: 'open-map', resource };
     void send(intent).then(reply => {
@@ -116,7 +118,8 @@ export function NativeMapPanel({ invoke, resource, label, exit, mode = 'map' }: 
       if (here !== generation.current) return false;
       if (!reply.ok) { fail(reply.code); return false; }
       if (reply.kind !== 'state') return false;
-      setState(reply.state); setDraftText(undefined); setMessage('');
+      setState(reply.state); setDraftText(undefined);
+      setMessage(request.kind === 'map-draft-apply' ? '已合入当前草稿，可一次撤销。原文件未更改。' : '');
       return true;
     } finally {
       mutating.current = false; setBusy(false);
@@ -249,6 +252,8 @@ export function NativeMapPanel({ invoke, resource, label, exit, mode = 'map' }: 
           onClick={() => { void mutate({ kind: 'redo', lease: opened.lease, stamp: state.stamp }); }}>重做</button>}
         <button type="button" className="button" disabled={!state.dirty}
           onClick={() => showDraft(opened.lease)}>查看草稿</button>
+        {mode === 'map' && <button type="button" className="button" aria-expanded={exchange}
+          onClick={() => setExchange(value => !value)}>草稿交换</button>}
         {mode === 'map' && <button type="button" className="button" disabled={busy || !state.dirty}
           title="只在本工具的临时副本应用并恢复，不连接游戏"
           onClick={() => void rehearseDraft()}>离线副本预演</button>}
@@ -294,6 +299,13 @@ export function NativeMapPanel({ invoke, resource, label, exit, mode = 'map' }: 
       {
         id: 'native-map-properties', title: mode === 'model' ? '原面信息' : '变换', initialWidth: 254, minWidth: 151,
         children: <div className="native-map-properties">
+          {mode === 'map' && exchange && opened && state && <>
+            <NativeMapDraftExchange key={opened.lease + ':' + state.stamp.scene + ':' + state.stamp.serial}
+              lease={opened.lease} state={state} busy={busy} pendingInputs={Object.keys(input).length > 0}
+              send={send} mutate={mutate} fail={fail} />
+            {Object.keys(input).length > 0 && <button type="button" className="button" disabled={busy}
+              onClick={() => setInput({})}>清除未应用的输入</button>}
+          </>}
           {!current && <p>在左栏或画面选择对象</p>}
           {mode === 'map' && current && <><p>{current.label || '未命名'} · {current.key.offset}</p>
             {current.key.family === 'part' && <button type="button" className="button" disabled={busy}

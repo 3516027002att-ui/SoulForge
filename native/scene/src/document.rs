@@ -7,6 +7,7 @@ use crate::{
 
 pub const MAX_OBJECTS: usize = 65_536;
 const MAX_HISTORY: usize = 256;
+const MAX_HISTORY_FIELDS: usize = 16_384;
 static NEXT_SCENE: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) fn next_scene_id() -> Result<u64, SceneError> {
@@ -36,8 +37,8 @@ pub struct Scene {
     projection: Projection,
     selected: Option<ObjectKey>,
     dirty: BTreeSet<ObjectKey>,
-    undo: VecDeque<Change>,
-    redo: Vec<Change>,
+    undo: VecDeque<Vec<Change>>,
+    redo: Vec<Vec<Change>>,
 }
 
 impl Projection {
@@ -163,40 +164,81 @@ impl Scene {
         }
         self.advance()?;
         self.apply(index, field, value);
-        self.remember(Change {
+        self.remember(vec![Change {
             key,
             field,
             before: prior.to_bits(),
             after: value.to_bits(),
-        });
+        }]);
         self.redo.clear();
         Ok(true)
     }
 
+    /// The sender's before bits must match the original projection. Local edits
+    /// to unrelated fields survive, and equal edits do not enter history twice.
+    pub fn apply_map_draft(
+        &mut self,
+        draft: &crate::FrozenMapDraft,
+    ) -> Result<usize, crate::RehearsalError> {
+        use crate::RehearsalError;
+        let current = self.review_map_draft(draft)?;
+        let mut group = Vec::new();
+        for (&change, bits) in draft.changes.iter().zip(current) {
+            if bits == change.after {
+                continue;
+            }
+            if bits != change.before {
+                return Err(RehearsalError::Conflict);
+            }
+            group.push(change);
+        }
+        if group.is_empty() {
+            return Ok(0);
+        }
+        // Keep the merged draft exportable and within the rehearsal budget.
+        let count = group.len();
+        if self.draft_changes().len() + count > crate::MAX_COOPERATIVE_FIELDS {
+            return Err(RehearsalError::Capacity);
+        }
+        self.advance().map_err(|_| RehearsalError::Capacity)?;
+        self.apply_group(&group, false);
+        self.remember(group);
+        self.redo.clear();
+        Ok(count)
+    }
+
     pub fn undo(&mut self, expected: StateStamp) -> Result<bool, SceneError> {
         self.validate(expected)?;
-        let Some(change) = self.undo.back().copied() else {
+        if self.undo.is_empty() {
             return Ok(false);
-        };
-        let index = self.index(change.key)?;
+        }
         self.advance()?;
-        self.apply(index, change.field, f32::from_bits(change.before));
-        self.undo.pop_back();
-        self.redo.push(change);
+        let group = self.undo.pop_back().expect("non-empty history");
+        self.apply_group(&group, true);
+        self.redo.push(group);
         Ok(true)
     }
 
     pub fn redo(&mut self, expected: StateStamp) -> Result<bool, SceneError> {
         self.validate(expected)?;
-        let Some(change) = self.redo.last().copied() else {
+        if self.redo.is_empty() {
             return Ok(false);
-        };
-        let index = self.index(change.key)?;
+        }
         self.advance()?;
-        self.apply(index, change.field, f32::from_bits(change.after));
-        self.redo.pop();
-        self.remember(change);
+        let group = self.redo.pop().expect("non-empty redo");
+        self.apply_group(&group, false);
+        self.remember(group);
         Ok(true)
+    }
+
+    // Every group is prevalidated against this projection and contains only
+    // distinct fields. Replacing the projection always clears both stacks.
+    fn apply_group(&mut self, group: &[Change], reverse: bool) {
+        for change in group {
+            let index = self.projection.by_key[&change.key];
+            let bits = if reverse { change.before } else { change.after };
+            self.apply(index, change.field, f32::from_bits(bits));
+        }
     }
 
     /// Publish a new render projection of the same immutable source, invalidating old picks.
@@ -291,11 +333,15 @@ impl Scene {
             .copied()
             .ok_or(SceneError::MissingObject)
     }
-    fn remember(&mut self, change: Change) {
-        if self.undo.len() == MAX_HISTORY {
-            self.undo.pop_front();
+    fn remember(&mut self, group: Vec<Change>) {
+        let mut fields = self.undo.iter().map(Vec::len).sum::<usize>() + group.len();
+        while self.undo.len() >= MAX_HISTORY || fields > MAX_HISTORY_FIELDS {
+            let Some(old) = self.undo.pop_front() else {
+                break;
+            };
+            fields -= old.len();
         }
-        self.undo.push_back(change);
+        self.undo.push_back(group);
     }
     fn apply(&mut self, index: usize, field: Field, value: f32) {
         let item = &mut self.projection.objects[index];

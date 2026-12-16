@@ -27,7 +27,7 @@ test('desktop worker retains map drafts, publishes exact surfaces, evaluates mot
   });
   const key = { family: 'part', offset: '512' };
   const ready = await ask({ kind: 'initialize', projection: {
-    source: { mount: 'smoke', resource: 'map', revision: 'one', layer: 'project' },
+    source: { mount: 'smoke', resource: 'file://map/fixture.msb', revision: '1'.repeat(64), layer: 'project' },
     rows: [{ key, label: 'center', position: [0, 0, 0], rotationDegrees: [0, 0, 0], scale: [1, 1, 1] }],
     omitted: 0,
   } });
@@ -85,6 +85,20 @@ test('desktop worker retains map drafts, publishes exact surfaces, evaluates mot
   assert.deepEqual(await ask({ kind: 'rehearse-map', lease: 'test', stamp: hit.state.stamp }),
     { kind: 'rehearsed-map', evidence: { fields: 1, appliedReadback: 1, restoredReadback: 1 } });
   assert.deepEqual((await ask({ kind: 'draft', lease: 'test' })).changes.map(change => change.after), [0x41000000]);
+
+  const share = await ask({ kind: 'map-draft-export', stamp: hit.state.stamp });
+  assert.equal(share.kind, 'map-draft');
+  assert.equal(share.draft.source.mount, undefined);
+  assert.deepEqual(share.draft.changes, [{ key, field: 'position-x', before: 0, after: 0x41000000 }]);
+  const back = await ask({ kind: 'undo', stamp: hit.state.stamp });
+  assert.deepEqual(await ask({ kind: 'map-draft-review', stamp: back.state.stamp, draft: share.draft }),
+    { kind: 'map-draft-review', current: [0] });
+  assert.deepEqual((await ask({ kind: 'draft' })).changes, []);
+  const imported = await ask({ kind: 'map-draft-apply', stamp: back.state.stamp, draft: share.draft });
+  assert.equal(imported.state.dirty, true);
+  assert.deepEqual(imported.state.selected.position, [8, 0, 0]);
+  assert.equal(imported.state.pickedSurface, undefined);
+  await assert.rejects(ask({ kind: 'map-draft-review', stamp: back.state.stamp, draft: share.draft }), /StaleState/);
 
   // The same worker path that receives verified MSB bindings must keep older
   // models and their instances selectable after a second model is installed.

@@ -51,6 +51,21 @@ export interface NativeSceneChange {
   key: NativeSceneKey; field: NativeSceneField; before: number; after: number;
 }
 
+/** A portable, inert field delta. Session IDs and native file access stay in the host. */
+export const NATIVE_SCENE_DRAFT_MAX_BYTES = 1024 * 1024;
+export interface NativeDraftSource {
+  resource: string;
+  layer: 'base' | 'overlay' | 'project';
+  revision: string;
+  outerRevision?: string;
+}
+export interface NativeMapDraft {
+  kind: 'soulforge-map-draft';
+  schema: 1;
+  source: NativeDraftSource;
+  changes: NativeSceneChange[];
+}
+
 export interface NativeSkinVertex {
   slot: number;
   lanes: Array<{ lane: number; weight: number; bone?: number; label?: string }>;
@@ -182,6 +197,8 @@ export type NativeSceneRequest =
   | { kind: 'select'; lease: string; stamp: NativeSceneStamp; key: NativeSceneKey | null }
   | { kind: 'set'; lease: string; stamp: NativeSceneStamp; key: NativeSceneKey; field: NativeSceneField; value: number }
   | { kind: 'draft'; lease: string }
+  | { kind: 'map-draft-export'; lease: string; stamp: NativeSceneStamp }
+  | { kind: 'map-draft-review' | 'map-draft-apply'; lease: string; stamp: NativeSceneStamp; draft: NativeMapDraft }
   | { kind: 'rehearse-map'; lease: string; stamp: NativeSceneStamp }
   | { kind: 'material-preview'; lease: string; stamp: NativeSceneStamp; input?: NativeMaterialInput }
   | { kind: 'skin-vertex'; lease: string; stamp: NativeSceneStamp; slot: number }
@@ -217,6 +234,8 @@ export type NativeSceneReply =
   | { ok: true; kind: 'skin-vertex'; vertex: NativeSkinVertex }
   | { ok: true; kind: 'skin-rig'; rig: NativeSceneRigDefinition }
   | { ok: true; kind: 'draft'; resource: string; revision: string; changes: NativeSceneChange[]; weights?: NativeSkinChange[] }
+  | { ok: true; kind: 'map-draft'; draft: NativeMapDraft }
+  | { ok: true; kind: 'map-draft-review'; current: number[] }
   | { ok: true; kind: 'rehearsed-map'; evidence: NativeSceneRehearsal };
 
 function record(value: unknown): Record<string, unknown> {
@@ -271,6 +290,54 @@ function camera(value: unknown): NativeSceneCamera {
   };
 }
 
+function only(value: unknown, fields: readonly string[]): Record<string, unknown> {
+  const r = record(value);
+  if (Object.keys(r).some(name => !fields.includes(name))) throw new TypeError('native-draft-property');
+  return r;
+}
+function draftSource(value: unknown): NativeDraftSource {
+  const s = only(value, ['resource', 'layer', 'revision', 'outerRevision']);
+  const resource = text(s.resource, 1024);
+  const path = decodeURIComponent(resource.slice('file://'.length));
+  if (!resource.startsWith('file://') || /[\\:\u0000-\u001f\u007f]/u.test(path) ||
+      path.split('/').some(segment => !segment || segment === '.' || segment === '..') ||
+      (s.layer !== 'base' && s.layer !== 'overlay' && s.layer !== 'project')) throw new TypeError('native-draft-source');
+  const hash = (v: unknown): string => {
+    const digest = text(v, 64);
+    if (!/^[a-f0-9]{64}$/i.test(digest)) throw new TypeError('native-draft-hash');
+    return digest;
+  };
+  return { resource, layer: s.layer, revision: hash(s.revision),
+    ...(s.outerRevision === undefined ? {} : { outerRevision: hash(s.outerRevision) }) };
+}
+function sceneField(value: unknown): NativeSceneField {
+  if (typeof value !== 'string' || !/^(position|rotation|scale)-[xyz]$/.test(value)) throw new TypeError('native-scene-field');
+  return value as NativeSceneField;
+}
+
+export function decodeNativeMapDraft(value: unknown): NativeMapDraft {
+  const r = only(value, ['kind', 'schema', 'source', 'changes']);
+  if (r.kind !== 'soulforge-map-draft' || r.schema !== 1 || !Array.isArray(r.changes) ||
+      !r.changes.length || r.changes.length > 4096) throw new TypeError('native-map-draft');
+  const source = draftSource(r.source);
+  const seen = new Set<string>();
+  const changes: NativeSceneChange[] = [];
+  for (const item of r.changes) {
+    const c = only(item, ['key', 'field', 'before', 'after']);
+    const target = key(only(c.key, ['family', 'offset']));
+    const field = sceneField(c.field);
+    const identity = [target.family, target.offset, field].join(':');
+    const before = natural(c.before, 0xffff_ffff);
+    const after = natural(c.after, 0xffff_ffff);
+    if (target.family === 'model' || target.offset === '0' || BigInt(target.offset) > 0xffff_ffff_ffff_ffffn ||
+        seen.has(identity) || before === after || (before & 0x7f800000) === 0x7f800000 ||
+        (after & 0x7f800000) === 0x7f800000) throw new TypeError('native-map-delta');
+    seen.add(identity);
+    changes.push({ key: target, field, before, after });
+  }
+  return { kind: r.kind, schema: r.schema, source, changes };
+}
+
 export function decodeNativeSceneRequest(input: unknown): NativeSceneRequest {
   const r = record(input);
   const kind = r.kind;
@@ -290,6 +357,9 @@ export function decodeNativeSceneRequest(input: unknown): NativeSceneRequest {
   }
   const lease = text(r.lease, 64);
   switch (kind) {
+    case 'map-draft-export': return { kind, lease, stamp: stamp(r.stamp) };
+    case 'map-draft-apply': case 'map-draft-review':
+      return { kind, lease, stamp: stamp(r.stamp), draft: decodeNativeMapDraft(r.draft) };
     case 'material-preview': {
       if (r.input === undefined) return { kind, lease, stamp: stamp(r.stamp) };
       const b = record(r.input);
@@ -338,11 +408,7 @@ export function decodeNativeSceneRequest(input: unknown): NativeSceneRequest {
         donor: natural(r.donor, 3), receiver: natural(r.receiver, 3), units: natural(r.units, 255),
         locked: r.locked.map(v => natural(v, 511)) };
     }
-    case 'set': {
-      const field = r.field;
-      if (typeof field !== 'string' || !/^(position|rotation|scale)-[xyz]$/.test(field)) throw new TypeError('native-scene-field');
-      return { kind, lease, stamp: stamp(r.stamp), key: key(r.key), field: field as NativeSceneField, value: number(r.value) };
-    }
+    case 'set': return { kind, lease, stamp: stamp(r.stamp), key: key(r.key), field: sceneField(r.field), value: number(r.value) };
     default: throw new TypeError('native-scene-command');
   }
 }

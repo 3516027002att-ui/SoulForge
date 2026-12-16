@@ -5,7 +5,7 @@ use crate::document::next_scene_id;
 use crate::{Change, Family, Field, ObjectKey, Scene, Source, StateStamp, Transform};
 use std::collections::{HashMap, HashSet};
 
-const MAX_COOPERATIVE_FIELDS: usize = 4096;
+pub const MAX_COOPERATIVE_FIELDS: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RehearsalError {
@@ -41,6 +41,26 @@ impl FrozenMapDraft {
             edit: expected,
             changes,
         })
+    }
+}
+
+impl Scene {
+    /// Compare incoming fields to this session without touching it. The same
+    /// disposable receiver validates physical slots, source versions and bits
+    /// for both a review and the eventual one-step merge.
+    pub fn review_map_draft(&self, draft: &FrozenMapDraft) -> Result<Vec<u32>, RehearsalError> {
+        let mut sandbox = OfflineSandbox::from_scene(self, draft.edit)?;
+        sandbox.apply(draft)?;
+        draft
+            .changes
+            .iter()
+            .map(|change| {
+                self.transform(change.key)
+                    .and_then(|transform| transform.get(change.field))
+                    .map(f32::to_bits)
+                    .ok_or(RehearsalError::Conflict)
+            })
+            .collect()
     }
 }
 

@@ -1,6 +1,6 @@
 import type {
   NativeMaterialInput, NativeMaterialSource,
-  NativeMapModelStatus, NativeMapSurfaceSource, NativeMotionFootRequest, NativeMotionResult,
+  NativeMapDraft, NativeMapModelStatus, NativeMapSurfaceSource, NativeMotionFootRequest, NativeMotionResult,
   NativeSceneAction, NativeSceneBounds, NativeSceneCamera, NativeSceneChange, NativeSceneField,
   NativeSceneFrameStamp, NativeSceneKey, NativeSceneLayout, NativeSceneObject, NativeSceneRigDefinition,
   NativeSceneRehearsal, NativeSceneStamp, NativeSceneState, NativeSkinChange, NativeSkinVertex,
@@ -64,6 +64,8 @@ export type NativeSceneWorkerValue =
   | { kind: 'ready'; state: NativeSceneState; total: number; bounds?: NativeSceneBounds }
   | { kind: 'parked' | 'presented' }
   | { kind: 'motion'; result: NativeMotionResult }
+  | { kind: 'map-draft'; draft: NativeMapDraft }
+  | { kind: 'map-draft-review'; current: number[] }
   | { kind: 'rehearsed-map'; evidence: NativeSceneRehearsal }
   | { kind: 'texture-frame'; frame: NativeTextureFrame }
   | { kind: 'texture-dds'; dds: Uint8Array }
@@ -93,6 +95,9 @@ export interface NativeSceneInstance {
   skinRig(stamp: NativeSceneStamp): NativeSceneRigDefinition;
   installMapModel(stamp: NativeSceneStamp, chunks: NativeMapChunk[], peers: NativeSceneKey[]): NativeSceneState;
   installMapSurface(stamp: NativeSceneStamp, surface: NativeSceneSurface, source: NativeMapSurfaceSource): NativeSceneState;
+  exportMapDraft(stamp: NativeSceneStamp): NativeMapDraft;
+  reviewMapDraft(stamp: NativeSceneStamp, draft: NativeMapDraft): number[];
+  applyMapDraft(stamp: NativeSceneStamp, draft: NativeMapDraft): NativeSceneState;
   rehearseMap(stamp: NativeSceneStamp): NativeSceneRehearsal;
   previewMaterial(stamp: NativeSceneStamp, input?: NativeMaterialInput): NativeSceneState;
   skinTransfer(stamp: NativeSceneStamp, slot: number, donor: number, receiver: number,

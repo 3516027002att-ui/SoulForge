@@ -2,12 +2,14 @@
 //! The host supplies only known format projections. This module has no game
 //! decoder, path access, process integration, or file mutation capability.
 
+mod map_draft;
 mod map_residency;
 mod motion_projection;
 mod skin_preview;
 mod texture_projection;
 mod wire;
 
+use map_draft::{NativeChange, NativeMapDraft};
 use map_residency::{MapModel, MountedMap, NativeMapResidency};
 use napi::{Result, bindgen_prelude::Buffer};
 use napi_derive::napi;
@@ -45,13 +47,6 @@ pub struct NativeBounds {
 pub struct NativeImage {
     pub stamp: NativeFrameStamp,
     pub rgba: Buffer,
-}
-#[napi(object)]
-pub struct NativeChange {
-    pub key: NativeKey,
-    pub field: String,
-    pub before: u32,
-    pub after: u32,
 }
 #[napi(object)]
 pub struct NativeRehearsal {
@@ -413,12 +408,7 @@ impl NativeScene {
         self.scene
             .draft_changes()
             .into_iter()
-            .map(|change| NativeChange {
-                key: change.key.into(),
-                field: field_name(change.field),
-                before: change.before,
-                after: change.after,
-            })
+            .map(Into::into)
             .collect()
     }
 
@@ -487,6 +477,35 @@ impl NativeScene {
             .as_ref()
             .map(SkinPreview::changes)
             .unwrap_or_default()
+    }
+
+    #[napi]
+    pub fn export_map_draft(&self, stamp: NativeStamp) -> Result<NativeMapDraft> {
+        if self.surface_ordinals.is_some() {
+            return Err(invalid("UnsupportedField"));
+        }
+        let draft = soulforge_scene::FrozenMapDraft::capture(&self.scene, stamp.try_into()?)
+            .map_err(rejected)?;
+        Ok(draft.into())
+    }
+
+    #[napi]
+    pub fn review_map_draft(&self, stamp: NativeStamp, input: NativeMapDraft) -> Result<Vec<u32>> {
+        let draft = input.bind(self, stamp)?;
+        self.scene.review_map_draft(&draft).map_err(rejected)
+    }
+
+    #[napi]
+    pub fn apply_map_draft(
+        &mut self,
+        stamp: NativeStamp,
+        input: NativeMapDraft,
+    ) -> Result<NativeState> {
+        let draft = input.bind(self, stamp)?;
+        if self.scene.apply_map_draft(&draft).map_err(rejected)? > 0 {
+            self.picked_surface = None;
+        }
+        Ok(self.state())
     }
 
     /// Uses a disposable app-owned receiver. No link to a game executable.

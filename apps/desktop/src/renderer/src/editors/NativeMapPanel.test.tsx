@@ -69,3 +69,65 @@ test('native transform inspector only submits the selected physical component, i
     await act(async () => rendered.unmount());
   }
 });
+
+test('portable draft review keeps local edits intact, blocks conflicts and requires an explicit merge', async t => {
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: new EventTarget() });
+  t.after(() => {
+    if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);
+    else Reflect.deleteProperty(globalThis, 'window');
+  });
+  const part: NativeSceneObject = { key: { family: 'part', offset: '512' }, label: 'bridge', position: [0, -0, 0] };
+  const resource = 'file://map/fixture.msb';
+  const revision = '1'.repeat(64);
+  const draft = { schema: 1, kind: 'soulforge-map-draft', source: { resource, revision, layer: 'base' },
+    changes: [{ key: part.key, field: 'position-y', before: 0x80000000, after: 0x40400000 }] };
+  const base: NativeSceneState = {
+    stamp: { scene: '4', serial: '1' }, selected: part, dirty: false, canUndo: false, canRedo: false,
+  };
+  let local = 0x40000000;
+  const edits: NativeSceneRequest[] = [];
+  const invoke: NativeSceneDispatch = async request => {
+    switch (request.kind) {
+      case 'open-map': return { ok: true, kind: 'opened', lease: 'active', revision, state: base, total: 1, omitted: 0 };
+      case 'list': return { ok: true, kind: 'list', rows: [part] };
+      case 'map-draft-review': return { ok: true, kind: 'map-draft-review', current: [local] };
+      case 'map-draft-apply':
+        edits.push(request);
+        return { ok: true, kind: 'state', state: { ...base, dirty: true, canUndo: true,
+          selected: { ...part, position: [0, 3, 0] }, stamp: { scene: '4', serial: '2' } } };
+      case 'park': return { ok: true, kind: 'parked' };
+      default: throw new Error('unexpected ' + request.kind);
+    }
+  };
+  let rendered!: ReactTestRenderer;
+  await act(async () => {
+    rendered = TestRenderer.create(<NativeMapPanel resource={resource} label="sample" invoke={invoke} exit={() => {}} />);
+  });
+  try {
+    const button = (name: string) => rendered.root.findAllByType('button').find(b => b.props.children === name)!;
+    const file = new File([JSON.stringify(draft)], 'draft.json');
+    assert.ok(button('草稿交换'));
+    await act(async () => button('草稿交换').props.onClick());
+    const choose = async (input: File) => act(async () => {
+      await rendered.root.findByProps({ 'aria-label': '导入地图草稿' }).props.onChange({ currentTarget: { files: [input] } });
+    });
+    await choose(file);
+    assert.equal(button('合入当前草稿').props.disabled, true);
+    assert.match(JSON.stringify(rendered.toJSON()), /冲突/);
+    assert.equal(rendered.root.findByProps({ 'aria-label': 'Y 位置' }).props.value, '-0');
+    await choose(new File(['{}'], 'invalid.json'));
+    assert.equal(button('合入当前草稿'), undefined);
+    local = 0x80000000;
+    await choose(file);
+    assert.equal(button('合入当前草稿').props.disabled, false);
+    assert.equal(edits.length, 0);
+    await act(async () => button('合入当前草稿').props.onClick());
+    assert.deepEqual(edits, [{ kind: 'map-draft-apply', lease: 'active', stamp: base.stamp, draft }]);
+    assert.equal(rendered.root.findByProps({ 'aria-label': 'Y 位置' }).props.value, '3');
+    assert.equal(button('合入当前草稿'), undefined);
+    assert.equal(button('撤销').props.disabled, false);
+  } finally {
+    await act(async () => rendered.unmount());
+  }
+});

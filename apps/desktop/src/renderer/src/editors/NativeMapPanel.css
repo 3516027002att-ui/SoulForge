@@ -14,3 +14,9 @@
 
 .native-map-transform { min-inline-size: 0; margin: .45rem 0; padding: .35rem; }
 .native-map-transform form:last-child { margin-bottom: 0; }
+
+.native-draft-exchange { border-bottom: 1px solid currentColor; padding-block: .3rem .65rem; overflow-wrap: anywhere; }
+.native-draft-exchange label { display: block; margin-top: .5rem; }
+.native-draft-exchange ol { margin: .5rem 0; padding-inline-start: 2.2rem; max-height: 35vh; overflow-y: auto; }
+.native-draft-exchange li + li { margin-top: .45rem; }
+.native-draft-exchange .button { margin-block: .15rem; }
