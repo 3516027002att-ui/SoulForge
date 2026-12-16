@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
 import { Worker } from 'node:worker_threads';
 import test from 'node:test';
 
@@ -49,4 +50,17 @@ test('desktop worker opens a Rust projection, publishes a frame and parks its ex
   assert.deepEqual(rebound.state.selected.position, [8, 0, 0]);
   assert.equal(rebound.state.dirty, true);
   await assert.rejects(ask({ kind: 'present', lease: 'test', frame: frame.frame }), /SCENE_StaleFrame/);
+
+  const project = readFileSync(new URL('../testdata/scene/motion-project-sample.json', import.meta.url), 'utf8');
+  const motion = await ask({ kind: 'motion-initialize', project });
+  const endpoint = await ask({ kind: 'motion-sample', time: 1,
+    foot: { bone: 11, point: [0, 0, 0], start: 0, end: 1 } });
+  assert.equal(motion.result.frames[0].time, 0);
+  assert.equal(endpoint.result.frames[0].time, 1);
+  assert.deepEqual(endpoint.result.frames[0].targetRoot, [5, 0, 0]);
+  assert.equal(endpoint.result.foot.horizontalDistance, 5);
+  assert.equal(endpoint.result.frames[0].target[1].parent, 10);
+  await assert.rejects(ask({ kind: 'motion-initialize', project: '{"schema":4}' }), /SCENE_MotionSchema/);
+  assert.equal((await ask({ kind: 'motion-sample', time: .5 })).result.frames[0].time, .5);
+  assert.deepEqual((await ask({ kind: 'draft', lease: 'test' })).changes.map(change => [change.before, change.after]), [[0, 0x41000000]]);
 });

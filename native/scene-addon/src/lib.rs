@@ -2,6 +2,7 @@
 //! The host supplies only known format projections. This module has no game
 //! decoder, path access, process integration, or file mutation capability.
 
+mod motion_projection;
 mod skin_preview;
 mod wire;
 

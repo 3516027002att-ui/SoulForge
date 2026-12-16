@@ -3,15 +3,21 @@ import { parentPort, workerData } from 'node:worker_threads';
 import type {
   NativeSceneInstance, NativeSceneSource, NativeSceneSurface, NativeSceneWorkerCommand, NativeSceneWorkerReply, NativeSceneWorkerValue
 } from './nativeSceneWorkerTypes.js';
-import type { NativeSceneObject } from '@soulforge/shared';
+import { NATIVE_MOTION_PROJECT_MAX_BYTES, type NativeMotionFootRequest, type NativeMotionResult,
+  type NativeSceneObject } from '@soulforge/shared';
 
-interface Module { NativeScene: new(source: NativeSceneSource, rows: NativeSceneObject[], surfaces?: NativeSceneSurface[]) => NativeSceneInstance }
+interface NativeMotionInstance { sample(times: number[], foot?: NativeMotionFootRequest): NativeMotionResult }
+interface Module {
+  NativeScene: new(source: NativeSceneSource, rows: NativeSceneObject[], surfaces?: NativeSceneSurface[]) => NativeSceneInstance;
+  NativeMotion: new(project: unknown) => NativeMotionInstance;
+}
 const port = parentPort;
 if (!port) throw new Error('SCENE_WORKER_PORT_REQUIRED');
 const binding = createRequire(import.meta.url)((workerData as { addon: string }).addon) as Module;
 let scene: NativeSceneInstance | undefined;
 let total = 0;
 let parked = false;
+let motion: NativeMotionInstance | undefined;
 
 function ready(active: NativeSceneInstance): NativeSceneWorkerValue {
   const bounds = active.bounds();
@@ -19,6 +25,25 @@ function ready(active: NativeSceneInstance): NativeSceneWorkerValue {
 }
 
 function dispatch(command: NativeSceneWorkerCommand): NativeSceneWorkerValue {
+  if (command.kind === 'motion-initialize') {
+    if (Buffer.byteLength(command.project) > NATIVE_MOTION_PROJECT_MAX_BYTES) throw new Error('SCENE_Capacity');
+    let project: unknown;
+    try { project = JSON.parse(command.project); }
+    catch { throw new Error('SCENE_MotionSchema'); }
+    try {
+      const candidate = new binding.NativeMotion(project);
+      const result = candidate.sample([0]);
+      motion = candidate;
+      return { kind: 'motion', result };
+    } catch (error) {
+      if (error instanceof Error && /^SCENE_[A-Za-z]+$/.test(error.message)) throw error;
+      throw new Error('SCENE_MotionSchema');
+    }
+  }
+  if (command.kind === 'motion-sample') {
+    if (!motion) throw new Error('SCENE_Closed');
+    return { kind: 'motion', result: motion.sample([command.time], command.foot) };
+  }
   if (command.kind === 'initialize') {
     const buffer = (bytes: Uint8Array) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const surfaces = command.projection.surfaces?.map(surface => ({

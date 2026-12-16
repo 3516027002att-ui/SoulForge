@@ -38,7 +38,38 @@ export interface NativeSkinVertex {
 }
 export interface NativeSkinChange { vertex: number; lane: number; bone: number; before: number; after: number }
 
+/** Read-only projection of an explicit motion plan. No source edit authority. */
+export interface NativeMotionFootRequest { bone: number; point: NativeSceneVector; start: number; end: number }
+export const NATIVE_MOTION_PROJECT_MAX_BYTES = 4 * 1024 * 1024;
+export interface NativeMotionResult {
+  kind: 'retargeted-projection';
+  sourceRevision: string;
+  targetRevision: string;
+  clipRevision: string;
+  duration: number;
+  frames: Array<{
+    time: number;
+    target: Array<{
+      slot: number;
+      parent?: number;
+      joint: NativeSceneVector;
+      local: { translation: NativeSceneVector; rotation: [number, number, number, number]; scale: NativeSceneVector };
+    }>;
+    rootStatus: 'unknown' | 'known';
+    targetRoot?: NativeSceneVector;
+    sourceScaleChanged: boolean;
+  }>;
+  foot?: { horizontalDistance: number; verticalChange: number };
+  footUnavailable?: 'root-unknown';
+}
+
+export type NativeMotionRequest =
+  | { kind: 'motion-open'; project: string }
+  | { kind: 'motion-sample'; lease: string; time: number; foot?: NativeMotionFootRequest }
+  | { kind: 'motion-close'; lease: string };
+
 export type NativeSceneRequest =
+  | NativeMotionRequest
   | { kind: 'availability' }
   | { kind: 'open-map'; resource: string }
   | { kind: 'open-model'; resource: string; mesh: number }
@@ -56,7 +87,7 @@ export type NativeSceneRequest =
   | { kind: 'skin-pose'; lease: string; stamp: NativeSceneStamp; bone: number; degrees: number }
   | { kind: 'undo' | 'redo'; lease: string; stamp: NativeSceneStamp };
 
-export type NativeSceneAction = Exclude<NativeSceneRequest, { kind: 'availability' | 'open-map' | 'open-model' | 'discard' | 'park' }>;
+export type NativeSceneAction = Exclude<NativeSceneRequest, NativeMotionRequest | { kind: 'availability' | 'open-map' | 'open-model' | 'discard' | 'park' }>;
 
 export type NativeSceneFailure =
   | 'unavailable' | 'invalid' | 'busy' | 'source-unavailable' | 'stale'
@@ -65,6 +96,9 @@ export type NativeSceneFailure =
 export type NativeSceneReply =
   | { ok: false; code: NativeSceneFailure; pending?: { resource: string; lease: string } }
   | { ok: true; kind: 'availability'; available: boolean }
+  | { ok: true; kind: 'motion-opened'; lease: string; result: NativeMotionResult }
+  | { ok: true; kind: 'motion-sampled'; lease: string; result: NativeMotionResult }
+  | { ok: true; kind: 'motion-closed' }
   | { ok: true; kind: 'opened'; lease: string; revision: string; state: NativeSceneState; total: number; omitted: number; bounds?: NativeSceneBounds }
   | { ok: true; kind: 'closed' | 'parked' | 'presented' }
   | { ok: true; kind: 'list'; rows: NativeSceneObject[] }
@@ -131,8 +165,24 @@ export function decodeNativeSceneRequest(input: unknown): NativeSceneRequest {
   if (kind === 'availability') return { kind };
   if (kind === 'open-map') return { kind, resource: text(r.resource, 1024) };
   if (kind === 'open-model') return { kind, resource: text(r.resource, 1024), mesh: natural(r.mesh, 65_535) };
+  if (kind === 'motion-open') {
+    if (typeof r.project !== 'string' || !r.project.length || r.project.length > NATIVE_MOTION_PROJECT_MAX_BYTES) {
+      throw new TypeError('native-motion-project');
+    }
+    return { kind, project: r.project };
+  }
   const lease = text(r.lease, 64);
   switch (kind) {
+    case 'motion-close': return { kind, lease };
+    case 'motion-sample': {
+      const time = number(r.time);
+      if (r.foot === undefined) return { kind, lease, time };
+      const foot = record(r.foot);
+      if (!Array.isArray(foot.point) || foot.point.length !== 3) throw new TypeError('native-motion-foot');
+      return { kind, lease, time, foot: { bone: natural(foot.bone, 0xffff_ffff),
+        point: [number(foot.point[0]), number(foot.point[1]), number(foot.point[2])],
+        start: number(foot.start), end: number(foot.end) } };
+    }
     case 'park': case 'discard': case 'draft': return { kind, lease };
     case 'list': return { kind, lease, first: natural(r.first, 65_536), size: natural(r.size, 256) };
     case 'frame': return { kind, lease, layout: layout(r.layout), camera: camera(r.camera) };

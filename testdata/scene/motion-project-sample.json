@@ -1,0 +1,205 @@
+{
+  "schema": 1,
+  "source": {
+    "revision": "synthetic-source-v1",
+    "bones": [
+      {
+        "slot": 0,
+        "reference": {
+          "translation": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        }
+      },
+      {
+        "slot": 1,
+        "parent": 0,
+        "reference": {
+          "translation": [
+            2,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        }
+      }
+    ]
+  },
+  "target": {
+    "revision": "synthetic-target-v1",
+    "bones": [
+      {
+        "slot": 10,
+        "reference": {
+          "translation": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        }
+      },
+      {
+        "slot": 11,
+        "parent": 10,
+        "reference": {
+          "translation": [
+            5,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        }
+      }
+    ]
+  },
+  "clip": {
+    "revision": "synthetic-motion-v1",
+    "duration": 1,
+    "missingUsesRest": true,
+    "tracks": [
+      {
+        "bone": 1,
+        "keys": [
+          {
+            "time": 0,
+            "local": {
+              "translation": [
+                2,
+                0,
+                0
+              ],
+              "rotation": [
+                0,
+                0,
+                0,
+                1
+              ],
+              "scale": [
+                1,
+                1,
+                1
+              ]
+            }
+          },
+          {
+            "time": 1,
+            "local": {
+              "translation": [
+                2,
+                0,
+                0
+              ],
+              "rotation": [
+                0,
+                0,
+                1,
+                0
+              ],
+              "scale": [
+                1,
+                1,
+                1
+              ]
+            }
+          }
+        ]
+      }
+    ],
+    "root": {
+      "kind": "samples",
+      "keys": [
+        {
+          "time": 0,
+          "position": [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "time": 1,
+          "position": [
+            10,
+            0,
+            0
+          ]
+        }
+      ]
+    }
+  },
+  "mappings": [
+    {
+      "source": 1,
+      "target": 11,
+      "axes": [
+        0,
+        0,
+        0,
+        1
+      ]
+    }
+  ],
+  "rootPolicy": {
+    "kind": "copy",
+    "scale": 0.5
+  },
+  "samples": [
+    0,
+    0.5,
+    1
+  ],
+  "foot": {
+    "bone": 11,
+    "point": [
+      0,
+      0,
+      0
+    ],
+    "start": 0,
+    "end": 1
+  }
+}

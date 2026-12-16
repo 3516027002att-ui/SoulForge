@@ -262,6 +262,7 @@ impl RetargetPlan {
         time: f64,
         scratch: &mut MotionScratch,
     ) -> Result<MotionSample, RigError> {
+        scratch.target_rig = None;
         clip.validate_sample(&self.source, time)?;
         clip.sample_locals(&self.source, time, &mut scratch.source);
         scratch.target.clear();
@@ -299,14 +300,26 @@ impl RetargetPlan {
                 RootSample::Known(target)
             }
         };
-        Ok(MotionSample {
+        let result = MotionSample {
             time,
             source: self.source.pose_from_locals(&scratch.source)?,
             target: self.target.pose_from_locals(&scratch.target)?,
             source_root,
             target_root,
             source_scale_changed,
-        })
+        };
+        scratch.target_rig = Some(self.target.id);
+        Ok(result)
+    }
+
+    pub fn target_locals<'a>(
+        &self,
+        scratch: &'a MotionScratch,
+    ) -> Result<&'a [LocalPose], RigError> {
+        if scratch.target_rig != Some(self.target.id) {
+            return Err(RigError::Stale);
+        }
+        Ok(&scratch.target)
     }
 
     /// Caller defines the foot bone, contact offset and time interval. This
@@ -346,6 +359,7 @@ impl RetargetPlan {
 pub struct MotionScratch {
     source: Vec<LocalPose>,
     target: Vec<LocalPose>,
+    target_rig: Option<u64>,
 }
 
 fn valid_scale(value: f64) -> bool {

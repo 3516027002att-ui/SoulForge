@@ -87,6 +87,7 @@ import { WorkbenchLayout } from '../workbench/WorkbenchLayout.js';
 import { ActionAnimationList } from './action/ActionAnimationList.js';
 import { ActionPreviewModule } from './action/ActionPreviewModule.js';
 import { ActionTimelineGraph } from './action/ActionTimelineGraph.js';
+import { NativeMotionPreview } from './action/NativeMotionPreview.js';
 
 // 保留旧编辑器对这些纯函数的导出，外部深链/测试不需要改 API。
 export { actionAnimationGroupLabel, actionAnimationGroupKey } from '@soulforge/shared';
@@ -665,6 +666,8 @@ export function TaeEventDetail(props: TaeEventDetailProps): ReactElement {
 
 
 export function TaeWorkbenchPanel(props: TaeWorkbenchPanelProps): ReactElement {
+  const [motionPreviewOpen, setMotionPreviewOpen] = useState(false);
+  const nativeMotionBridge = getRendererBridge()?.nativeSceneCommand;
   const [selected, setSelected] = useState<TaeSelection | null>(props.initialSelection ?? null);
   const [selectedBankKey, setSelectedBankKey] = useState<string>('all');
   const [animationSearchQuery, setAnimationSearchQuery] = useState<string>('');
@@ -1597,6 +1600,15 @@ export function TaeWorkbenchPanel(props: TaeWorkbenchPanelProps): ReactElement {
                     playbackTime={playbackTime}
                     skeletonPoses={sampledSkeletonPoses}
                   />
+                  {typeof nativeMotionBridge === 'function' && (
+                    <>
+                      <button type="button" aria-expanded={motionPreviewOpen}
+                        onClick={() => setMotionPreviewOpen(open => !open)}>
+                        {motionPreviewOpen ? '关闭 Rust 移植预览' : 'Rust 动作移植预览'}
+                      </button>
+                      {motionPreviewOpen && <NativeMotionPreview key={props.resourceUri} send={nativeMotionBridge} />}
+                    </>
+                  )}
                   {clipLoading && (
                     <p className="muted" style={{ fontSize: 11 }} data-testid="tae-clip-loading">
                        正在读取当前动画片段…

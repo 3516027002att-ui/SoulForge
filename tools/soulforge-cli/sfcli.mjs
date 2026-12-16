@@ -176,6 +176,7 @@ function printUsage() {
   session                      打开一次工作区并从 stdin 按行调用工具
   search-param <query> [表...]  快捷：search_param_rows
   read-param <table> <rowId> <f1,f2>  快捷：read_param_fields
+  scene retarget <方案.json|->  使用原生动作内核预览（无需工作区，仅输出 JSON）
 
 选项:
   --workspace <path>           Mod 工作区（必填）
@@ -219,7 +220,17 @@ function abs(path) {
 }
 
 async function main() {
-  const options = parseArgs(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  if (argv[0] === 'scene') {
+    try {
+      const { runSceneCommand } = await import('./scene.mjs');
+      process.stdout.write(`${JSON.stringify(await runSceneCommand(argv.slice(1)))}\n`);
+    } catch (error) {
+      fail(error instanceof Error ? error.message : 'SCENE_OperationFailed');
+    }
+    return;
+  }
+  const options = parseArgs(argv);
   if (options.command === 'help') {
     printUsage();
     return;

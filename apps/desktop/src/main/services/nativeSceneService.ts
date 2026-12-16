@@ -75,6 +75,8 @@ interface OwnerEntry {
   destroyed: boolean;
   opening: boolean;
   slot?: Slot;
+  motion?: { worker: SceneWorker; lease: string };
+  motionOpening?: boolean;
 }
 
 interface NativeSceneServiceOptions {
@@ -98,6 +100,7 @@ export function createNativeSceneService(options: NativeSceneServiceOptions) {
     owner.once('destroyed', () => {
       entry.destroyed = true;
       entry.slot?.worker.close();
+      entry.motion?.worker.close();
       if (owners.get(owner.id) === entry) owners.delete(owner.id);
     });
     return entry;
@@ -158,6 +161,27 @@ export function createNativeSceneService(options: NativeSceneServiceOptions) {
     }
   }
 
+  async function openMotion(entry: OwnerEntry, project: string): Promise<NativeSceneReply> {
+    if (!available()) return reject('unavailable');
+    if (entry.motionOpening || entry.motion?.worker.busy) return reject('busy');
+    entry.motionOpening = true;
+    let candidate: SceneWorker | undefined;
+    try {
+      candidate = new SceneWorker(options.workerFile, options.addonFile);
+      const response = await candidate.send({ kind: 'motion-initialize', project });
+      if (entry.destroyed) return reject('stale');
+      if (response.kind !== 'motion') return reject('worker-failed');
+      const lease = randomUUID();
+      entry.motion?.worker.close();
+      entry.motion = { worker: candidate, lease };
+      candidate = undefined;
+      return { ok: true, kind: 'motion-opened', lease, result: response.result };
+    } finally {
+      candidate?.close();
+      entry.motionOpening = false;
+    }
+  }
+
   return async (owner: Owner, input: unknown): Promise<NativeSceneReply> => {
     let request: ReturnType<typeof decodeNativeSceneRequest>;
     try { request = decodeNativeSceneRequest(input); }
@@ -167,6 +191,20 @@ export function createNativeSceneService(options: NativeSceneServiceOptions) {
     try {
       if (request.kind === 'open-map') return await open(entry, request.resource);
       if (request.kind === 'open-model') return await open(entry, request.resource, request.mesh);
+      if (request.kind === 'motion-open') return await openMotion(entry, request.project);
+      if (request.kind === 'motion-sample' || request.kind === 'motion-close') {
+        const motion = entry.motion;
+        if (!motion || request.lease !== motion.lease) return reject('stale');
+        if (request.kind === 'motion-close') {
+          motion.worker.close();
+          delete entry.motion;
+          return { ok: true, kind: 'motion-closed' };
+        }
+        const response = await motion.worker.send(request);
+        if (entry.destroyed || entry.motion !== motion) return reject('stale');
+        if (response.kind !== 'motion') return reject('worker-failed');
+        return { ok: true, kind: 'motion-sampled', lease: motion.lease, result: response.result };
+      }
       if (entry.opening) return reject('busy');
       const slot = entry.slot;
       if (!slot || request.lease !== slot.lease) return reject('stale');
@@ -182,7 +220,7 @@ export function createNativeSceneService(options: NativeSceneServiceOptions) {
       if (response.kind === 'state') slot.dirty = response.state.dirty;
       if (request.kind !== 'draft' && request.kind !== 'park' && slot.mount !== options.currentMount()) return reject('stale');
       switch (response.kind) {
-        case 'ready': return reject('worker-failed');
+        case 'ready': case 'motion': return reject('worker-failed');
         case 'draft': return { ok: true, ...response, resource: slot.resource, revision: slot.revision };
         default: return { ok: true, ...response };
       }
@@ -196,7 +234,10 @@ export function createNativeSceneService(options: NativeSceneServiceOptions) {
         case 'SCENE_UnsupportedField': case 'SCENE_UnsupportedWeights': case 'SCENE_LockedInfluence':
           return reject('unsupported-field');
         case 'SCENE_InvalidNumber': case 'SCENE_InvalidIdentity': case 'SCENE_InvalidLayout':
-        case 'SCENE_InvalidCamera': case 'SCENE_InvalidPage':
+        case 'SCENE_InvalidCamera': case 'SCENE_InvalidPage': case 'SCENE_MotionSchema':
+        case 'SCENE_InvalidClip': case 'SCENE_InvalidBoneSlot': case 'SCENE_MissingBone':
+        case 'SCENE_InvalidRootPolicy': case 'SCENE_InvalidRootTrack': case 'SCENE_InvalidVectorLength':
+        case 'SCENE_InvalidTransform': case 'SCENE_DuplicateBone': case 'SCENE_Cycle':
           return reject('invalid');
         default: return reject('worker-failed');
       }

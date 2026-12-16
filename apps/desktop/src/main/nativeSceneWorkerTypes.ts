@@ -1,4 +1,5 @@
 import type {
+  NativeMotionFootRequest, NativeMotionResult,
   NativeSceneAction, NativeSceneBounds, NativeSceneCamera, NativeSceneChange, NativeSceneField,
   NativeSceneFrameStamp, NativeSceneKey, NativeSceneLayout, NativeSceneObject, NativeSceneStamp, NativeSceneState, NativeSkinChange, NativeSkinVertex
 } from '@soulforge/shared';
@@ -40,10 +41,13 @@ export interface NativeSceneProjection {
 export type NativeSceneWorkerCommand =
   | { kind: 'initialize'; projection: NativeSceneProjection }
   | { kind: 'rebind' | 'park' }
+  | { kind: 'motion-initialize'; project: string }
+  | { kind: 'motion-sample'; time: number; foot?: NativeMotionFootRequest }
   | NativeSceneAction;
 export type NativeSceneWorkerValue =
   | { kind: 'ready'; state: NativeSceneState; total: number; bounds?: NativeSceneBounds }
   | { kind: 'parked' | 'presented' }
+  | { kind: 'motion'; result: NativeMotionResult }
   | { kind: 'list'; rows: NativeSceneObject[] }
   | { kind: 'frame'; frame: NativeSceneFrameStamp; rgba: Uint8Array }
   | { kind: 'state'; state: NativeSceneState }
