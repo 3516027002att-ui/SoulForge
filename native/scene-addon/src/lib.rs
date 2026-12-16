@@ -4,6 +4,7 @@
 
 mod motion_projection;
 mod skin_preview;
+mod texture_projection;
 mod wire;
 
 use napi::{Result, bindgen_prelude::Buffer};

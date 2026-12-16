@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { Worker } from 'node:worker_threads';
 import test from 'node:test';
 
-test('desktop worker opens a Rust projection, publishes a frame and parks its exact draft', async (t) => {
+test('desktop worker retains map drafts, publishes exact surfaces, evaluates motion and paints only original DDS pixels', async (t) => {
   const worker = new Worker(new URL('../apps/desktop/out/main/nativeSceneWorker.js', import.meta.url), {
     workerData: { addon: fileURLToPath(new URL('../apps/desktop/.native/scene_engine.node', import.meta.url)) },
   });
@@ -85,4 +85,23 @@ test('desktop worker opens a Rust projection, publishes a frame and parks its ex
   assert.deepEqual(await ask({ kind: 'rehearse-map', lease: 'test', stamp: hit.state.stamp }),
     { kind: 'rehearsed-map', evidence: { fields: 1, appliedReadback: 1, restoredReadback: 1 } });
   assert.deepEqual((await ask({ kind: 'draft', lease: 'test' })).changes.map(change => change.after), [0x41000000]);
+
+  const dds = Buffer.alloc(148 + 16 + 4 + 2, 0);
+  dds.write('DDS ', 0);
+  dds.write('DX10', 84);
+  for (const [offset, value] of [[4,124],[8,0x2100f],[12,2],[16,2],[20,8],[28,2],[76,32],
+    [80,4],[108,0x401008],[128,29],[132,3],[140,1],[144,1]]) dds.writeUInt32LE(value, offset);
+  dds.set([30,31,32,50, 30,31,32,50, 30,31,32,50, 30,31,32,50, 64,64,64,180, 201,202], 148);
+  const opened = await ask({ kind: 'texture-initialize', dds, mipCount: 2 });
+  const painted = await ask({ kind: 'texture-paint', lease: 'test', stamp: opened.frame.stamp,
+    brush: { mip: 1, x: 0, y: 0, radius: 0, rgb: [77,88,99] } });
+  assert.equal(painted.frame.changedPixels, 1);
+  assert.deepEqual(painted.frame.rgba, Uint8Array.from([77,88,99,180]));
+  await assert.rejects(ask({ kind: 'texture-export', lease: 'test', stamp: opened.frame.stamp }), /SCENE_StaleState/);
+  const saved = Buffer.from((await ask({ kind: 'texture-export', lease: 'test', stamp: painted.frame.stamp })).dds);
+  assert.deepEqual(saved.subarray(0,164), dds.subarray(0,164));
+  assert.deepEqual(saved.subarray(164), Buffer.from([77,88,99,180,201,202]));
+  const reverted = await ask({ kind: 'texture-undo', lease: 'test', mip: 1, stamp: painted.frame.stamp });
+  assert.equal(reverted.frame.changedPixels, 0);
+  assert.deepEqual(Buffer.from((await ask({ kind: 'texture-export', lease: 'test', stamp: reverted.frame.stamp })).dds), dds);
 });

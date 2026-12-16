@@ -134,8 +134,27 @@ export type NativeMotionRequest =
   | { kind: 'motion-sample'; lease: string; time: number; foot?: NativeMotionFootRequest }
   | { kind: 'motion-close'; lease: string };
 
+export interface NativeTextureBrush {
+  mip: number; x: number; y: number; radius: number; rgb: [number, number, number]; alpha?: number;
+}
+export interface NativeTextureSource {
+  resource: string; revision: string; outerHash: string; index: number; dataOffset: number; ddsHash: string;
+}
+export interface NativeTextureFrame {
+  stamp: NativeSceneStamp; width: number; height: number; mip: number; mipCount: number;
+  space: 'srgb' | 'linear'; alphaEditable: boolean; changedPixels: number; rgba: Uint8Array;
+}
+export type NativeTextureRequest =
+  | { kind: 'texture-open'; resource: string; revision: string; index: number }
+  | { kind: 'texture-frame'; lease: string; mip: number }
+  | { kind: 'texture-paint'; lease: string; stamp: NativeSceneStamp; brush: NativeTextureBrush }
+  | { kind: 'texture-undo'; lease: string; stamp: NativeSceneStamp; mip: number }
+  | { kind: 'texture-export'; lease: string; stamp: NativeSceneStamp }
+  | { kind: 'texture-discard'; lease: string };
+
 export type NativeSceneRequest =
   | NativeMotionRequest
+  | NativeTextureRequest
   | { kind: 'availability' }
   | { kind: 'open-map'; resource: string }
   | { kind: 'open-model'; resource: string; mesh: number }
@@ -156,7 +175,9 @@ export type NativeSceneRequest =
   | { kind: 'skin-pose'; lease: string; stamp: NativeSceneStamp; bone: number; degrees: number }
   | { kind: 'undo' | 'redo'; lease: string; stamp: NativeSceneStamp };
 
-export type NativeSceneAction = Exclude<NativeSceneRequest, NativeMotionRequest | { kind: 'availability' | 'open-map' | 'open-model' | 'discard' | 'park' | 'map-surface' }>;
+export type NativeSceneAction = Exclude<NativeSceneRequest, NativeMotionRequest | NativeTextureRequest | {
+  kind: 'availability' | 'open-map' | 'open-model' | 'discard' | 'park' | 'map-surface'
+}>;
 
 export type NativeSceneFailure =
   | 'unavailable' | 'invalid' | 'busy' | 'source-unavailable' | 'stale'
@@ -168,6 +189,10 @@ export type NativeSceneReply =
   | { ok: true; kind: 'motion-opened'; lease: string; result: NativeMotionResult }
   | { ok: true; kind: 'motion-sampled'; lease: string; result: NativeMotionResult }
   | { ok: true; kind: 'motion-closed' }
+  | { ok: true; kind: 'texture-opened'; lease: string; frame: NativeTextureFrame; source: NativeTextureSource }
+  | { ok: true; kind: 'texture-frame'; frame: NativeTextureFrame }
+  | { ok: true; kind: 'texture-dds'; dds: Uint8Array; source: NativeTextureSource }
+  | { ok: true; kind: 'texture-closed' }
   | { ok: true; kind: 'opened'; lease: string; revision: string; state: NativeSceneState; total: number; omitted: number; bounds?: NativeSceneBounds }
   | { ok: true; kind: 'closed' | 'parked' | 'presented' }
   | { ok: true; kind: 'list'; rows: NativeSceneObject[] }
@@ -236,6 +261,11 @@ export function decodeNativeSceneRequest(input: unknown): NativeSceneRequest {
   if (kind === 'availability') return { kind };
   if (kind === 'open-map') return { kind, resource: text(r.resource, 1024) };
   if (kind === 'open-model') return { kind, resource: text(r.resource, 1024), mesh: natural(r.mesh, 65_535) };
+  if (kind === 'texture-open') {
+    const revision = text(r.revision, 64);
+    if (!/^[a-f0-9]{64}$/i.test(revision)) throw new TypeError('native-texture-version');
+    return { kind, resource: text(r.resource, 1024), index: natural(r.index, 100_000), revision };
+  }
   if (kind === 'motion-open') {
     if (typeof r.project !== 'string' || !r.project.length || r.project.length > NATIVE_MOTION_PROJECT_MAX_BYTES) {
       throw new TypeError('native-motion-project');
@@ -244,6 +274,19 @@ export function decodeNativeSceneRequest(input: unknown): NativeSceneRequest {
   }
   const lease = text(r.lease, 64);
   switch (kind) {
+    case 'texture-frame': return { kind, lease, mip: natural(r.mip, 32) };
+    case 'texture-discard': return { kind, lease };
+    case 'texture-export': return { kind, lease, stamp: stamp(r.stamp) };
+    case 'texture-undo': return { kind, lease, stamp: stamp(r.stamp), mip: natural(r.mip, 32) };
+    case 'texture-paint': {
+      const b = record(r.brush);
+      if (!Array.isArray(b.rgb) || b.rgb.length !== 3) throw new TypeError('native-texture-brush');
+      return { kind, lease, stamp: stamp(r.stamp), brush: {
+        x: natural(b.x, 2048), y: natural(b.y, 2048), mip: natural(b.mip, 32), radius: natural(b.radius, 32),
+        rgb: [natural(b.rgb[0], 255), natural(b.rgb[1], 255), natural(b.rgb[2], 255)],
+        ...(b.alpha === undefined ? {} : { alpha: natural(b.alpha, 255) }),
+      } };
+    }
     case 'map-surface': return { kind, lease, stamp: stamp(r.stamp), key: key(r.key) };
     case 'motion-close': return { kind, lease };
     case 'motion-sample': {

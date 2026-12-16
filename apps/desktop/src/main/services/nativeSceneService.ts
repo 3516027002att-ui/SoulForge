@@ -1,10 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { Worker } from 'node:worker_threads';
-import { decodeNativeSceneRequest, type NativeSceneFailure, type NativeSceneKey, type NativeSceneReply } from '@soulforge/shared';
+import {
+  decodeNativeSceneRequest, type NativeSceneFailure, type NativeSceneKey, type NativeSceneReply,
+  type NativeTextureRequest, type NativeTextureSource,
+} from '@soulforge/shared';
 import type {
   NativeMapModelBinding, NativeMapSurfaceProjection, NativeSceneProjection,
   NativeSceneWorkerCommand, NativeSceneWorkerReply, NativeSceneWorkerValue,
+  NativeTextureProjection,
 } from '../nativeSceneWorkerTypes.js';
 
 interface Owner { id: number; once(event: 'destroyed', callback: () => void): unknown }
@@ -80,6 +84,8 @@ interface OwnerEntry {
   slot?: Slot;
   motion?: { worker: SceneWorker; lease: string };
   motionOpening?: boolean;
+  texture?: { worker: SceneWorker; lease: string; mount: string; source: NativeTextureSource; dirty: boolean };
+  textureOpening?: boolean;
 }
 
 interface NativeSceneServiceOptions {
@@ -92,6 +98,7 @@ interface NativeSceneServiceOptions {
     mount: string, resource: string, revision: string, part: NativeSceneKey,
     binding: NativeMapModelBinding, signal: AbortSignal,
   ): Promise<NativeMapSurfaceProjection | undefined>;
+  loadTexture(mount: string, resource: string, revision: string, index: number): Promise<NativeTextureProjection | undefined>;
 }
 const reject = (code: NativeSceneFailure): NativeSceneReply => ({ ok: false, code });
 
@@ -109,6 +116,7 @@ export function createNativeSceneService(options: NativeSceneServiceOptions) {
       entry.slot?.surfaceLoad?.abort();
       entry.slot?.worker.close();
       entry.motion?.worker.close();
+      entry.texture?.worker.close();
       if (owners.get(owner.id) === entry) owners.delete(owner.id);
     });
     return entry;
@@ -192,6 +200,45 @@ export function createNativeSceneService(options: NativeSceneServiceOptions) {
     }
   }
 
+  async function openTexture(entry: OwnerEntry, request: Extract<NativeTextureRequest, { kind: 'texture-open' }>): Promise<NativeSceneReply> {
+    if (!available()) return reject('unavailable');
+    const mount = options.currentMount();
+    if (!mount) return reject('source-unavailable');
+    if (entry.textureOpening || entry.texture?.worker.busy) return reject('busy');
+    const existing = entry.texture;
+    const same = existing && existing.mount === mount && existing.source.resource === request.resource &&
+      existing.source.revision === request.revision && existing.source.index === request.index;
+    if (existing?.dirty && !same) {
+      return { ok: false, code: 'draft-pending', pending: { resource: existing.source.resource, lease: existing.lease } };
+    }
+    entry.textureOpening = true;
+    let candidate: SceneWorker | undefined;
+    try {
+      if (existing?.dirty && same) {
+        const back = await existing.worker.send({ kind: 'texture-frame', lease: existing.lease, mip: 0 });
+        if (entry.destroyed || entry.texture !== existing || mount !== options.currentMount()) return reject('stale');
+        if (back.kind !== 'texture-frame') return reject('worker-failed');
+        existing.lease = randomUUID();
+        return { ok: true, kind: 'texture-opened', lease: existing.lease, source: existing.source, frame: back.frame };
+      }
+      const projection = await options.loadTexture(mount, request.resource, request.revision, request.index);
+      if (entry.destroyed || mount !== options.currentMount()) return reject('stale');
+      if (!projection) return reject('source-unavailable');
+      candidate = new SceneWorker(options.workerFile, options.addonFile);
+      const response = await candidate.send({ kind: 'texture-initialize', dds: projection.dds, mipCount: projection.mipCount });
+      if (entry.destroyed || mount !== options.currentMount()) return reject('stale');
+      if (response.kind !== 'texture-frame') return reject('worker-failed');
+      const lease = randomUUID();
+      existing?.worker.close();
+      entry.texture = { worker: candidate, lease, mount, source: projection.source, dirty: false };
+      candidate = undefined;
+      return { ok: true, kind: 'texture-opened', lease, frame: response.frame, source: projection.source };
+    } finally {
+      candidate?.close();
+      entry.textureOpening = false;
+    }
+  }
+
   return async (owner: Owner, input: unknown): Promise<NativeSceneReply> => {
     let request: ReturnType<typeof decodeNativeSceneRequest>;
     try { request = decodeNativeSceneRequest(input); }
@@ -201,6 +248,27 @@ export function createNativeSceneService(options: NativeSceneServiceOptions) {
     try {
       if (request.kind === 'open-map') return await open(entry, request.resource);
       if (request.kind === 'open-model') return await open(entry, request.resource, request.mesh);
+      if (request.kind === 'texture-open') return await openTexture(entry, request);
+      if (request.kind === 'texture-frame' || request.kind === 'texture-paint' || request.kind === 'texture-undo'
+          || request.kind === 'texture-export' || request.kind === 'texture-discard') {
+        const texture = entry.texture;
+        if (!texture || request.lease !== texture.lease) return reject('stale');
+        if (entry.textureOpening) return reject('busy');
+        if (request.kind === 'texture-discard') {
+          texture.worker.close();
+          delete entry.texture;
+          return { ok: true, kind: 'texture-closed' };
+        }
+        if (texture.mount !== options.currentMount()) return reject('stale');
+        const response = await texture.worker.send(request);
+        if (entry.destroyed || entry.texture !== texture || texture.mount !== options.currentMount()) return reject('stale');
+        if (response.kind === 'texture-frame') {
+          texture.dirty = response.frame.changedPixels > 0;
+          return { ok: true, ...response };
+        }
+        if (response.kind === 'texture-dds') return { ok: true, ...response, source: texture.source };
+        return reject('worker-failed');
+      }
       if (request.kind === 'motion-open') return await openMotion(entry, request.project);
       if (request.kind === 'motion-sample' || request.kind === 'motion-close') {
         const motion = entry.motion;
@@ -258,7 +326,7 @@ export function createNativeSceneService(options: NativeSceneServiceOptions) {
       if (response.kind === 'state') slot.dirty = response.state.dirty;
       if (request.kind !== 'draft' && request.kind !== 'park' && slot.mount !== options.currentMount()) return reject('stale');
       switch (response.kind) {
-        case 'ready': case 'motion': return reject('worker-failed');
+        case 'ready': case 'motion': case 'texture-frame': case 'texture-dds': return reject('worker-failed');
         case 'draft': return { ok: true, ...response, resource: slot.resource, revision: slot.revision };
         default: return { ok: true, ...response };
       }
@@ -271,14 +339,14 @@ export function createNativeSceneService(options: NativeSceneServiceOptions) {
         case 'SCENE_Capacity': return reject('limit');
         case 'SCENE_Busy': return reject('busy');
         case 'SCENE_UnsupportedField': case 'SCENE_UnsupportedWeights': case 'SCENE_LockedInfluence':
-        case 'SCENE_Unsupported':
+        case 'SCENE_Unsupported': case 'SCENE_UnsupportedDds': case 'SCENE_IncompleteDds':
           return reject('unsupported-field');
         case 'SCENE_InvalidNumber': case 'SCENE_InvalidIdentity': case 'SCENE_InvalidLayout':
         case 'SCENE_InvalidCamera': case 'SCENE_InvalidPage': case 'SCENE_MotionSchema': case 'SCENE_InvalidMapSurface':
         case 'SCENE_InvalidClip': case 'SCENE_InvalidBoneSlot': case 'SCENE_MissingBone':
         case 'SCENE_InvalidRootPolicy': case 'SCENE_InvalidRootTrack': case 'SCENE_InvalidVectorLength':
         case 'SCENE_InvalidTransform': case 'SCENE_DuplicateBone': case 'SCENE_Cycle':
-        case 'SCENE_Empty': case 'SCENE_DuplicateField': case 'SCENE_InvalidValue':
+        case 'SCENE_Empty': case 'SCENE_DuplicateField': case 'SCENE_InvalidValue': case 'SCENE_BadBrush':
           return reject('invalid');
         default: return reject('worker-failed');
       }

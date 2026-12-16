@@ -1,7 +1,8 @@
 import { createRequire } from 'node:module';
 import { parentPort, workerData } from 'node:worker_threads';
 import type {
-  NativeSceneInstance, NativeSceneSource, NativeSceneSurface, NativeSceneWorkerCommand, NativeSceneWorkerReply, NativeSceneWorkerValue
+  NativeSceneInstance, NativeSceneSource, NativeSceneSurface, NativeSceneWorkerCommand, NativeSceneWorkerReply,
+  NativeSceneWorkerValue, NativeTextureInstance
 } from './nativeSceneWorkerTypes.js';
 import { NATIVE_MOTION_PROJECT_MAX_BYTES, type NativeMotionFootRequest, type NativeMotionResult,
   type NativeSceneObject } from '@soulforge/shared';
@@ -10,6 +11,7 @@ interface NativeMotionInstance { sample(times: number[], foot?: NativeMotionFoot
 interface Module {
   NativeScene: new(source: NativeSceneSource, rows: NativeSceneObject[], surfaces?: NativeSceneSurface[]) => NativeSceneInstance;
   NativeMotion: new(project: unknown) => NativeMotionInstance;
+  NativeTexture: new(dds: Buffer, expectedMips: number) => NativeTextureInstance;
 }
 const port = parentPort;
 if (!port) throw new Error('SCENE_WORKER_PORT_REQUIRED');
@@ -18,6 +20,7 @@ let scene: NativeSceneInstance | undefined;
 let total = 0;
 let parked = false;
 let motion: NativeMotionInstance | undefined;
+let texture: NativeTextureInstance | undefined;
 
 function ready(active: NativeSceneInstance): NativeSceneWorkerValue {
   const bounds = active.bounds();
@@ -33,6 +36,21 @@ function toNativeSurface(surface: NativeSceneSurface): NativeSceneSurface {
 }
 
 function dispatch(command: NativeSceneWorkerCommand): NativeSceneWorkerValue {
+  if (command.kind === 'texture-initialize') {
+    const { dds, mipCount } = command;
+    const candidate = new binding.NativeTexture(Buffer.from(dds.buffer, dds.byteOffset, dds.byteLength), mipCount);
+    const frame = candidate.frame(0);
+    texture = candidate;
+    return { kind: 'texture-frame', frame };
+  }
+  if (command.kind === 'texture-frame' || command.kind === 'texture-paint'
+      || command.kind === 'texture-undo' || command.kind === 'texture-export') {
+    if (!texture) throw new Error('SCENE_Closed');
+    if (command.kind === 'texture-frame') return { kind: 'texture-frame', frame: texture.frame(command.mip) };
+    if (command.kind === 'texture-paint') return { kind: 'texture-frame', frame: texture.paint(command.stamp, command.brush) };
+    if (command.kind === 'texture-undo') return { kind: 'texture-frame', frame: texture.undo(command.stamp, command.mip) };
+    return { kind: 'texture-dds', dds: texture.exportDds(command.stamp) };
+  }
   if (command.kind === 'motion-initialize') {
     if (Buffer.byteLength(command.project) > NATIVE_MOTION_PROJECT_MAX_BYTES) throw new Error('SCENE_Capacity');
     let project: unknown;
@@ -102,9 +120,10 @@ port.on('message', ({ id, command }: { id: number; command: NativeSceneWorkerCom
     const value = dispatch(command);
     const reply: NativeSceneWorkerReply = { id, ok: true, value };
     // napi::Buffer owns the Rust Vec; transfer only the actual full allocation.
-    if (value.kind === 'frame' && value.rgba.buffer instanceof ArrayBuffer &&
-        value.rgba.byteOffset === 0 && value.rgba.byteLength === value.rgba.buffer.byteLength) {
-      try { port.postMessage(reply, [value.rgba.buffer]); return; }
+    const bytes = value.kind === 'frame' ? value.rgba : value.kind === 'texture-frame' ? value.frame.rgba
+      : value.kind === 'texture-dds' ? value.dds : undefined;
+    if (bytes?.buffer instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength) {
+      try { port.postMessage(reply, [bytes.buffer]); return; }
       catch (error) {
         if (!(error instanceof Error) || error.name !== 'DataCloneError') throw error;
       }

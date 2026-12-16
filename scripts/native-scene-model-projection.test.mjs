@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { buildNativeTextureSource } from '../apps/desktop/src/main/nativeTextureSource.ts';
 import test from 'node:test';
 import { buildNativeModelSurface } from '../apps/desktop/src/main/nativeSceneModelProjection.ts';
 
@@ -26,4 +28,18 @@ test('a missing primitive map or a mismatched child never invents a preview asso
   assert.equal(open({ ...meshInput(), nativePrimitivesBase64: '' }), undefined);
   assert.equal(open({ ...meshInput(), meshIndex: 1 }), undefined);
   assert.deepEqual(open({ ...meshInput(), geometryEmpty: true }).surfaces, []);
+});
+
+test('a TPF paint projection binds the exact native slot, source version and raw DDS hash', () => {
+  const raw = Buffer.alloc(169, 0xaa);
+  const hash = createHash('sha256').update(raw).digest('hex');
+  const revision = 'b'.repeat(64);
+  const wire = { textureIndex: 9, sourceHash: revision, outerHash: 'c'.repeat(64), dataOffset: 512,
+    dataSize: raw.length, mipCount: 2, ddsHash: hash, ddsBase64: raw.toString('base64') };
+  const bound = buildNativeTextureSource('texture', revision, 9, wire);
+  assert.deepEqual(bound.dds, raw);
+  assert.equal(bound.source.dataOffset, 512);
+  assert.equal(buildNativeTextureSource('texture', revision, 8, wire), undefined);
+  assert.equal(buildNativeTextureSource('texture', '9'.repeat(64), 9, wire), undefined);
+  assert.equal(buildNativeTextureSource('texture', revision, 9, { ...wire, ddsBase64: Buffer.alloc(169, 0xbb).toString('base64') }), undefined);
 });

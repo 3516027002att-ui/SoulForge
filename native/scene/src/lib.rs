@@ -22,3 +22,6 @@ pub use motion::*;
 
 mod cooperative;
 pub use cooperative::*;
+
+mod texture;
+pub use texture::*;

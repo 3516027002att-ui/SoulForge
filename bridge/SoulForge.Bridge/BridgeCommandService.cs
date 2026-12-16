@@ -1328,6 +1328,8 @@ internal sealed class BridgeCommandService
             }
             try
             {
+                if (OptionBool("nativeTextureProjectionOnly", false))
+                    return ReadNativePaintSource(file, textureIndex, oodleRuntimeRoot);
                 var document = TpfNativeDocument.Read(NativeLeafPayload.Resolve(file, oodleRuntimeRoot, ".tpf"));
                 var (name, sourceWidth, sourceHeight, _, _) = document.GetTextureMetadata(textureIndex);
                 var dds = document.GetTextureData(textureIndex);
@@ -4551,6 +4553,37 @@ internal sealed class BridgeCommandService
 
     private static string HashHex(byte[] bytes) =>
         Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+
+    private static BridgeResult<object> ReadNativePaintSource(string file, int textureIndex, string? oodleRuntimeRoot)
+    {
+        // The current paint editor opens a loose TPF, optionally wrapped once
+        // in DCX, never a guessed child of a binder or a preview PNG.
+        if (new FileInfo(file).Length > 128L * 1024 * 1024)
+            return BridgeResult<object>.Failed(file, "texture", "TPF_PAINT_CONTAINER_LIMIT", "容器超过当前画笔预览上限。");
+        var original = File.ReadAllBytes(file);
+        if (original.Length > 128 * 1024 * 1024)
+            return BridgeResult<object>.Failed(file, "texture", "TPF_PAINT_CONTAINER_LIMIT", "容器读取时已超过上限。");
+        var dcx = IsDcxBytes(original) ? DcxNativeDocument.Read(original, oodleRuntimeRoot, file) : null;
+        var document = TpfNativeDocument.Read(dcx?.Payload ?? original);
+        if (textureIndex < 0 || textureIndex >= document.Textures.Count)
+            return BridgeResult<object>.Failed(file, "texture", "TPF_PAINT_SLOT_UNKNOWN", "原纹理槽不存在。");
+        var texture = document.Textures[textureIndex];
+        if (texture.DataOffset < 16 + (long)document.Textures.Count * 20 ||
+            texture.DataSize is < 148 or > 8 * 1024 * 1024 ||
+            texture.DdsFourCC != "DX10" || texture.MipCount == 0 ||
+            document.Textures.Any(other =>
+                (other.Index != textureIndex && (long)other.DataOffset + other.DataSize > texture.DataOffset
+                    && other.DataOffset < (long)texture.DataOffset + texture.DataSize)
+                || (other.NameOffset >= texture.DataOffset && other.NameOffset < (long)texture.DataOffset + texture.DataSize)))
+            return BridgeResult<object>.Failed(file, "texture", "TPF_PAINT_SLOT_UNSUPPORTED", "此槽位没有独立的受支持原 DDS 范围。");
+
+        var raw = document.GetTextureData(textureIndex);
+        var leafHash = document.SourceHash;
+        return BridgeResult<object>.Partial(file, "texture", Array.Empty<Diagnostic>(), new {
+            textureIndex, texture.DataOffset, texture.DataSize, texture.MipCount, sourceHash = leafHash,
+            outerHash = dcx?.SourceHash ?? leafHash, ddsHash = HashHex(raw), ddsBase64 = Convert.ToBase64String(raw)
+        });
+    }
 
     private static BridgeResult<object> BuildNativeSceneMesh(
         string file, string domain, FlverNativeDocument document, int meshIndex,

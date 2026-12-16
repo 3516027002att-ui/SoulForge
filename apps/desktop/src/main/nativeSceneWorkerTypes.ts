@@ -2,7 +2,8 @@ import type {
   NativeMapSurfaceSource, NativeMotionFootRequest, NativeMotionResult,
   NativeSceneAction, NativeSceneBounds, NativeSceneCamera, NativeSceneChange, NativeSceneField,
   NativeSceneFrameStamp, NativeSceneKey, NativeSceneLayout, NativeSceneObject, NativeSceneRigDefinition,
-  NativeSceneRehearsal, NativeSceneStamp, NativeSceneState, NativeSkinChange, NativeSkinVertex
+  NativeSceneRehearsal, NativeSceneStamp, NativeSceneState, NativeSkinChange, NativeSkinVertex,
+  NativeTextureBrush, NativeTextureFrame, NativeTextureRequest, NativeTextureSource
 } from '@soulforge/shared';
 
 /** Trusted main -> worker only. The public schema never has a file/module path. */
@@ -42,18 +43,23 @@ export interface NativeSceneProjection {
 }
 export interface NativeMapModelBinding { modelName: string; modelOffset: string }
 export interface NativeMapSurfaceProjection { surface: NativeSceneSurface; source: NativeMapSurfaceSource }
+export interface NativeTextureProjection { dds: Uint8Array; mipCount: number; source: NativeTextureSource }
 export type NativeSceneWorkerCommand =
   | { kind: 'initialize'; projection: NativeSceneProjection }
   | { kind: 'rebind' | 'park' }
   | { kind: 'motion-initialize'; project: string }
   | { kind: 'motion-sample'; time: number; foot?: NativeMotionFootRequest }
   | { kind: 'install-map-surface'; stamp: NativeSceneStamp; projection: NativeMapSurfaceProjection }
+  | { kind: 'texture-initialize'; dds: Uint8Array; mipCount: number }
+  | Exclude<NativeTextureRequest, { kind: 'texture-open' | 'texture-discard' }>
   | NativeSceneAction;
 export type NativeSceneWorkerValue =
   | { kind: 'ready'; state: NativeSceneState; total: number; bounds?: NativeSceneBounds }
   | { kind: 'parked' | 'presented' }
   | { kind: 'motion'; result: NativeMotionResult }
   | { kind: 'rehearsed-map'; evidence: NativeSceneRehearsal }
+  | { kind: 'texture-frame'; frame: NativeTextureFrame }
+  | { kind: 'texture-dds'; dds: Uint8Array }
   | { kind: 'list'; rows: NativeSceneObject[] }
   | { kind: 'frame'; frame: NativeSceneFrameStamp; rgba: Uint8Array }
   | { kind: 'state'; state: NativeSceneState }
@@ -84,4 +90,10 @@ export interface NativeSceneInstance {
     units: number, locked: number[]): NativeSceneState;
   skinPose(stamp: NativeSceneStamp, bone: number, degrees: number): NativeSceneState;
   skinDraft(): NativeSkinChange[];
+}
+export interface NativeTextureInstance {
+  frame(mip: number): NativeTextureFrame;
+  paint(stamp: NativeSceneStamp, brush: NativeTextureBrush): NativeTextureFrame;
+  undo(stamp: NativeSceneStamp, mip: number): NativeTextureFrame;
+  exportDds(stamp: NativeSceneStamp): Buffer;
 }

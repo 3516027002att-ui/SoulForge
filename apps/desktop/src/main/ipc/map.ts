@@ -5,6 +5,7 @@ import { createNativeSceneService } from '../services/nativeSceneService.js';
 import { buildNativeMapPlacement, getNativeMapRevision, selectNativeMapAsset } from '../nativeSceneMapProjection.js';
 import { buildNativeModelSurface } from '../nativeSceneModelProjection.js';
 import { buildNativeSelectedMapSurface } from '../nativeSceneMapAsset.js';
+import { buildNativeTextureSource } from '../nativeTextureSource.js';
 import type { RunBridgeCancellationTerminalReceipt, WriteConfirmationPort } from '@soulforge/core';
 import type { Diagnostic } from '@soulforge/shared';
 import type { TrustedIpcHandle } from './registration.js';
@@ -242,6 +243,25 @@ export function registerMapIpcHandlers(deps: MapIpcDeps): void {
       : join(app.getAppPath(), '.native', 'scene_engine.node'),
     workerFile: join(app.getAppPath(), 'out', 'main', 'nativeSceneWorker.js'),
     currentMount,
+    loadTexture: async (mount, resource, revision, index) => {
+      const session = deps.activeSession;
+      const candidates = deps.indexedFiles.filter(file => file.sourceUri === resource && file.game === 'sekiro');
+      const file = candidates.length === 1 ? candidates[0] : undefined;
+      if (!session || !file || mount !== currentMount() || !/\.tpf(?:\.dcx)?$/i.test(file.relativePath)
+          || !(session.isOverlayPath(file.absolutePath) || session.isBasePath(file.absolutePath))) return undefined;
+      const roots = await deps.verifiedReadRoots(session, dirname(file.absolutePath));
+      if (roots.diagnostics.length || mount !== currentMount()) return undefined;
+      const result = await runBridge<Record<string, unknown>>({
+        command: 'read-tpf-texture-preview', filePath: file.absolutePath, allowedRoots: roots.allowedRoots, timeoutMs: 120_000,
+        ...(session.layers.baseRoot ? { oodleRuntimeRoot: session.layers.baseRoot } : {}),
+        commandOptions: { textureIndex: index, nativeTextureProjectionOnly: true },
+      });
+      const current = deps.indexedFiles.filter(item => item.sourceUri === resource);
+      if (deps.activeSession !== session || mount !== currentMount() || result.parseStatus === 'failed' ||
+          result.parseStatus === 'unsupported' || current.length !== 1 ||
+          current[0]?.id !== file.id || current[0].absolutePath !== file.absolutePath) return undefined;
+      return buildNativeTextureSource(resource, revision, index, result.data);
+    },
     loadMapSurface: async (mount, resource, revision, part, binding, signal) => {
       const session = deps.activeSession;
       const mapFile = deps.indexedFiles.filter(file => file.sourceUri === resource && file.game === 'sekiro');

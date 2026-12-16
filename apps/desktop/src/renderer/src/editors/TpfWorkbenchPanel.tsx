@@ -42,6 +42,7 @@ import { useCallback, useEffect, useMemo, useState, type ReactElement } from 're
 import { getRendererBridge } from '../runtime/rendererRuntime.js';
 import { isRowTabEntry, selectableRowAttributes } from '../a11y/selectableRow.js';
 import { WorkbenchLayout, type WorkbenchColumnSpec } from '../workbench/WorkbenchLayout.js';
+import { NativeTexturePaint } from './NativeTexturePaint.js';
 
 /** Containers 栏的一个条目：工作区索引里的 TPF 文件。 */
 export interface TpfContainerView {
@@ -434,6 +435,8 @@ export function TpfWorkbenchPanel(props: TpfWorkbenchPanelProps): ReactElement {
         ['格式字节', `0x${selectedTexture.formatByte.toString(16).padStart(2, '0')}`]
       ]
     : [];
+  const [paintOpen, setPaintOpen] = useState(false);
+  const paintSend = bridge?.nativeSceneCommand;
 
   const columns: WorkbenchColumnSpec[] = [
     {
@@ -512,7 +515,16 @@ export function TpfWorkbenchPanel(props: TpfWorkbenchPanelProps): ReactElement {
         <div className="tpf-viewer">
           {selectedTextureIndex === null && <p className="wb-empty">在中间选择一张纹理查看预览。</p>}
           {selectedTextureIndex !== null && previewLoading && <p className="wb-empty">预览生成中…</p>}
-          {selectedTextureIndex !== null && !previewLoading && preview && (
+          {selectedContainerUri && selectedTexture && document && typeof paintSend === 'function' && (
+            <>
+              <button type="button" aria-expanded={paintOpen} onClick={() => setPaintOpen(open => !open)}>
+                {paintOpen ? '关闭 Rust 画笔' : '原 DDS 画笔'}
+              </button>
+              {paintOpen && <NativeTexturePaint key={JSON.stringify([selectedContainerUri, document.sourceHash, selectedTexture.index])}
+                send={paintSend} resource={selectedContainerUri} revision={document.sourceHash} index={selectedTexture.index} />}
+            </>
+          )}
+          {!paintOpen && selectedTextureIndex !== null && !previewLoading && preview && (
             <>
               <img
                 className="tpf-viewer__image"
