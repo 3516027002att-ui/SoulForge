@@ -86,6 +86,35 @@ test('desktop worker retains map drafts, publishes exact surfaces, evaluates mot
     { kind: 'rehearsed-map', evidence: { fields: 1, appliedReadback: 1, restoredReadback: 1 } });
   assert.deepEqual((await ask({ kind: 'draft', lease: 'test' })).changes.map(change => change.after), [0x41000000]);
 
+  // The same worker path that receives verified MSB bindings must keep older
+  // models and their instances selectable after a second model is installed.
+  const peers = [key, { family: 'part', offset: '768' }, { family: 'part', offset: '1024' }];
+  const map = await ask({ kind: 'initialize', projection: {
+    source: { mount: 'smoke', resource: 'multi', revision: 'v2', layer: 'project' },
+    rows: peers.map((part, i) => ({ key: part, label: 'same', position: [3 * i, 0, 0],
+      rotationDegrees: [0,0,0], scale: [1,1,1] })), omitted: 0,
+  } });
+  const first = await ask({ kind: 'select', stamp: map.state.stamp, key });
+  const pair = await ask({ kind: 'install-map-model', stamp: first.state.stamp,
+    chunks: [{ surface, source }], peers: [peers[1]] });
+  const third = await ask({ kind: 'select', stamp: pair.state.stamp, key: peers[2] });
+  assert.equal(third.state.mapSurface, undefined);
+  const extra = { ...source, modelOffset: '960', resource: 'other', part: peers[2], mesh: 5 };
+  const together = await ask({ kind: 'install-map-model', stamp: third.state.stamp, peers: [],
+    chunks: [{ surface: { ...surface, key: peers[2] }, source: extra }] });
+  assert.deepEqual(together.state.mapResidency, { models: 2, instances: 3, evictedModels: 0 });
+  await ask({ kind: 'park' });
+  const resumed = await ask({ kind: 'rebind' });
+  assert.deepEqual(resumed.state.mapResidency, together.state.mapResidency);
+  for (const [i, part] of peers.entries()) {
+    const image = await ask({ kind: 'frame', layout: { epoch: '1', width: 100, height: 40 },
+      camera: { center: [3, 0, 0], yawRadians: 0, pitchRadians: 0, pixelsPerUnit: 10 } });
+    await ask({ kind: 'present', frame: image.frame });
+    const result = await ask({ kind: 'pick', frame: image.frame, sequence: String(i + 1), x: 20 + i * 30, y: 20 });
+    assert.deepEqual(result.state.selected.key, part);
+    assert.deepEqual(result.state.pickedSurface.mapIdentity, i === 2 ? extra : { ...source, part });
+  }
+
   const dds = Buffer.alloc(148 + 16 + 4 + 2, 0);
   dds.write('DDS ', 0);
   dds.write('DX10', 84);

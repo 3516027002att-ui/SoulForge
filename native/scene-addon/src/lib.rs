@@ -2,11 +2,13 @@
 //! The host supplies only known format projections. This module has no game
 //! decoder, path access, process integration, or file mutation capability.
 
+mod map_residency;
 mod motion_projection;
 mod skin_preview;
 mod texture_projection;
 mod wire;
 
+use map_residency::{MapModel, MountedMap, NativeMapResidency};
 use napi::{Result, bindgen_prelude::Buffer};
 use napi_derive::napi;
 use skin_preview::{
@@ -23,6 +25,7 @@ use wire::*;
 pub struct NativeState {
     pub picked_surface: Option<NativeSurfaceHit>,
     pub map_surface: Option<NativeMapSurfaceSource>,
+    pub map_residency: Option<NativeMapResidency>,
     pub material_source: Option<NativeMaterialSource>,
     pub uv_sets: u32,
     pub material_preview: Option<NativeMaterialPreview>,
@@ -134,12 +137,6 @@ pub struct NativeMapChunk {
     pub surface: NativeSurface,
     pub source: NativeMapSurfaceSource,
 }
-struct MountedSurface {
-    markers: Vec<DrawItem>,
-    by_draw: Vec<Option<NativeMapSurfaceSource>>,
-    source: NativeMapSurfaceSource,
-}
-
 #[napi]
 pub struct NativeScene {
     scene: Scene,
@@ -149,7 +146,7 @@ pub struct NativeScene {
     surface_bounds: Option<([f64; 3], [f64; 3])>,
     picked_surface: Option<NativeSurfaceHit>,
     skin: Option<SkinPreview>,
-    map_surface: Option<MountedSurface>,
+    map_surface: Option<MountedMap>,
     material: Option<MeshMaterial>,
 }
 
@@ -288,10 +285,13 @@ impl NativeScene {
     pub fn state(&self) -> NativeState {
         NativeState {
             picked_surface: self.picked_surface.clone(),
-            map_surface: self
-                .map_surface
-                .as_ref()
-                .map(|surface| surface.source.clone()),
+            map_surface: self.scene.selection().and_then(|key| {
+                self.picked_surface
+                    .as_ref()
+                    .and_then(|hit| hit.map_identity.clone())
+                    .or_else(|| self.map_surface.as_ref()?.selected(key))
+            }),
+            map_residency: self.map_surface.as_ref().map(MountedMap::summary),
             material_source: self
                 .material
                 .as_ref()
@@ -567,6 +567,7 @@ impl NativeScene {
         }
         let mut seen = std::collections::HashSet::new();
         let mut geometry = Vec::with_capacity(chunks.len());
+        let (mut vertices, mut triangles) = (0, 0);
         for NativeMapChunk {
             surface: item,
             source,
@@ -593,49 +594,27 @@ impl NativeScene {
                 item.source_primitives,
                 item.index_bytes,
             )?);
+            vertices += mesh.positions().len() * keys.len();
+            triangles += mesh.triangle_count() * keys.len();
+            if !Viewport::fits_geometry(vertices, triangles) {
+                return Err(invalid("Capacity"));
+            }
             let color = <[u32; 3]>::try_from(item.color).map_err(|_| invalid("InvalidColor"))?;
             if color.iter().any(|v| *v > 255) {
                 return Err(invalid("InvalidColor"));
             }
             geometry.push((mesh, color.map(|v| v as u8), source));
         }
+        let model = MapModel {
+            parts: keys,
+            chunks: geometry,
+        };
+        let retained = model.retained(self.map_surface.as_ref(), &self.draws)?;
         self.scene.revise_projection(stamp).map_err(rejected)?;
-        let markers = self
+        let mounted = self
             .map_surface
-            .take()
-            .map(|m| m.markers)
-            .unwrap_or_else(|| std::mem::take(&mut self.draws));
-        let mut draws = Vec::new();
-        let mut by_draw = Vec::new();
-        for marker in &markers {
-            if keys.contains(&marker.key) {
-                for (mesh, color, source) in &geometry {
-                    let mut source = source.clone();
-                    source.part = marker.key.into();
-                    draws.push(DrawItem {
-                        key: marker.key,
-                        mesh: Arc::clone(mesh),
-                        role: DrawRole::Surface,
-                        color: *color,
-                    });
-                    by_draw.push(Some(source));
-                }
-            } else {
-                draws.push(DrawItem {
-                    key: marker.key,
-                    mesh: Arc::clone(&marker.mesh),
-                    role: marker.role,
-                    color: marker.color,
-                });
-                by_draw.push(None);
-            }
-        }
-        self.draws = draws;
-        self.map_surface = Some(MountedSurface {
-            markers,
-            by_draw,
-            source: original,
-        });
+            .get_or_insert_with(|| MountedMap::new(std::mem::take(&mut self.draws)));
+        mounted.publish(model, retained, &mut self.draws);
         self.picked_surface = None;
         Ok(self.state())
     }
@@ -743,18 +722,16 @@ impl NativeScene {
             let HitElement::Surface(primitive_start) = hit.element else {
                 return None;
             };
+            let map_identity = self
+                .map_surface
+                .as_ref()
+                .and_then(|m| m.hit(hit.draw as usize, hit.key));
             let face_set = self
                 .surface_ordinals
                 .as_ref()
                 .and_then(|items| items.get(hit.draw as usize))
                 .copied()
-                .or_else(|| {
-                    self.map_surface
-                        .as_ref()
-                        .and_then(|item| item.by_draw.get(hit.draw as usize))
-                        .and_then(|source| source.as_ref())
-                        .map(|source| source.face_set)
-                })?;
+                .or_else(|| map_identity.as_ref().map(|source| source.face_set))?;
             let vertices = self
                 .draws
                 .get(hit.draw as usize)?
@@ -765,12 +742,7 @@ impl NativeScene {
                 face_set,
                 frame_draw: hit.draw,
                 vertices: vertices.into(),
-                map_identity: self
-                    .map_surface
-                    .as_ref()
-                    .and_then(|m| m.by_draw.get(hit.draw as usize))
-                    .cloned()
-                    .flatten(),
+                map_identity,
             })
         });
         Ok(self.state())

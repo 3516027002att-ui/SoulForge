@@ -44,6 +44,10 @@ impl Mesh {
         &self.positions
     }
 
+    pub fn triangle_count(&self) -> usize {
+        self.triangles.len()
+    }
+
     pub fn with_positions(&self, positions: Vec<[f32; 3]>) -> Result<Self, ViewportError> {
         if positions.len() != self.positions.len()
             || !positions.iter().flatten().copied().all(f32::is_finite)
@@ -247,6 +251,11 @@ pub struct Viewport {
 }
 
 impl Viewport {
+    /// Exact expanded per-frame limits shared by projection admission and render.
+    pub fn fits_geometry(vertices: usize, triangles: usize) -> bool {
+        vertices <= MAX_VERTICES && triangles <= MAX_TRIANGLES
+    }
+
     pub fn render(
         &mut self,
         scene: &Scene,
@@ -305,7 +314,7 @@ impl Viewport {
                 .checked_add(draw.mesh.positions.len())
                 .ok_or(ViewportError::Capacity)?;
         }
-        if count > MAX_TRIANGLES || vertices > MAX_VERTICES {
+        if !Self::fits_geometry(vertices, count) {
             return Err(ViewportError::Capacity);
         }
 

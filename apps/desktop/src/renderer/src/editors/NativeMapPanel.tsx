@@ -132,7 +132,7 @@ export function NativeMapPanel({ invoke, resource, label, exit, mode = 'map' }: 
       const reply = await invoke({ kind: 'map-surface', lease: opened.lease, stamp: state.stamp, key: selection });
       if (here !== generation.current) return;
       if (!reply.ok) {
-        if (reply.code === 'source-unavailable') setMessage('没有核对到该部件的原模型，继续显示位置标记。');
+        if (reply.code === 'source-unavailable') setMessage('没有核对到该部件的原模型，保留原显示。');
         else fail(reply.code);
         return;
       }
@@ -219,6 +219,10 @@ export function NativeMapPanel({ invoke, resource, label, exit, mode = 'map' }: 
       <button type="button" className="button" onClick={exit}>返回原视口</button>
       <strong>{label}</strong>
       <span>{mode === 'model' ? '原网格预览 · 可试贴图 · 支持的权重仅编辑草稿' : '软件摆放预览 · 可读取选中原网格 · 仅草稿'}</span>
+      {state?.mapResidency && <span>
+        已载入 {state.mapResidency.models} 个模型 · {state.mapResidency.instances} 个实例
+        {state.mapResidency.evictedModels > 0 && <> · 因预览上限已将 {state.mapResidency.evictedModels} 个旧模型退回标记（累计）</>}
+      </span>}
       {mode === 'model' && <form className="native-map-toolbar" onSubmit={event => {
         event.preventDefault();
         if (/^(0|[1-9][0-9]*)$/.test(meshName) && Number(meshName) <= 65_535) {

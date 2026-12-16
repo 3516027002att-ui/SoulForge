@@ -141,3 +141,92 @@ test('material preview uses original UV without changing raw FLVER or skin draft
   assert.equal(cleared.materialPreview, undefined);
   assert.deepEqual(scene.draft(), []);
 });
+
+function mapChunk(part, modelOffset, mesh = 0, x = 0, revision = 'a') {
+  const positions = Buffer.alloc(36);
+  [x - .4, -.5, 0, x + .4, -.5, 0, x, .5, 0].forEach((value, i) => positions.writeFloatLE(value, i * 4));
+  const faceSet = 2 + mesh;
+  return {
+    surface: { key: part, faceSet, positions, indexBytes: 2, color: [80, 90, 100],
+      indices: Buffer.from([0, 0, 1, 0, 2, 0]), sourcePrimitives: Buffer.from([6 + mesh, 0, 0, 0]) },
+    source: { part, modelOffset, resource: 'piece-' + modelOffset, revision: revision.repeat(64),
+      mesh, materialSlot: mesh + 1, faceSet },
+  };
+}
+
+test('multiple original models stay visible, with physical instance and exact clicked face provenance', () => {
+  const THIRD = { family: 'part', offset: '768' };
+  const scene = new NativeScene(SOURCE, [LEFT, RIGHT, THIRD].map((key, i) => ({
+    key, label: 'same', position: [i * 2 - 2, 0, 0], rotationDegrees: [0,0,0], scale: [1,1,1],
+  })));
+  const show = () => {
+    const frame = scene.frame({ epoch: '1', width: 160, height: 60 },
+      { center: [0,0,0], yawRadians: 0, pitchRadians: 0, pixelsPerUnit: 24 });
+    scene.present(frame.stamp);
+    return frame;
+  };
+  const chunks = [mapChunk(LEFT, '901', 2, -.5), mapChunk(LEFT, '901', 3, .5)];
+  const placed = scene.select(scene.state().stamp, LEFT);
+  const first = scene.installMapModel(placed.stamp, chunks, [RIGHT]);
+  assert.deepEqual(first.mapSurface, chunks[0].source);
+  assert.deepEqual(scene.select(first.stamp, RIGHT).mapSurface, { ...chunks[0].source, part: RIGHT });
+  const marker = scene.select(scene.state().stamp, THIRD);
+  assert.equal(marker.mapSurface, undefined);
+  const previous = show();
+  const other = mapChunk(THIRD, '902', 4);
+  const both = scene.installMapModel(marker.stamp, [other], []);
+  assert.deepEqual(both.mapResidency, { models: 2, instances: 3, evictedModels: 0 });
+  assert.throws(() => scene.pick(previous.stamp, '1', 128, 30), /StaleFrame/);
+  let sequence = 1;
+  for (const [x, part, chunk] of [[20, LEFT, chunks[0]], [44, LEFT, chunks[1]],
+    [68, RIGHT, chunks[0]], [92, RIGHT, chunks[1]], [128, THIRD, other]]) {
+    const picked = scene.pick(show().stamp, String(sequence++), x, 30);
+    assert.deepEqual(picked.selected.key, part);
+    assert.deepEqual(picked.mapSurface, { ...chunk.source, part });
+    assert.deepEqual(picked.pickedSurface.mapIdentity, picked.mapSurface);
+    assert.equal(picked.pickedSurface.primitiveStart, 6 + chunk.source.mesh);
+  }
+  const before = scene.state();
+  assert.throws(() => scene.installMapModel(before.stamp, [other], [LEFT]), /InvalidMapSurface/);
+  assert.deepEqual(scene.state(), before);
+  const repaint = mapChunk(THIRD, '902', 7, 0, 'c');
+  const after = scene.installMapModel(before.stamp, [repaint], []);
+  assert.deepEqual(after.mapResidency, before.mapResidency);
+  assert.equal(after.pickedSurface, undefined);
+  assert.deepEqual(scene.pick(show().stamp, String(sequence++), 128, 30).mapSurface, repaint.source);
+  assert.deepEqual(scene.pick(show().stamp, String(sequence++), 44, 30).mapSurface, chunks[1].source);
+  assert.deepEqual(scene.draft(), []);
+});
+
+test('geometry admission charges every placed copy and evicts whole models without discarding edits', () => {
+  const keys = Array.from({ length: 12 }, (_, i) => ({ family: 'part', offset: String(256 + i * 16) }));
+  const scene = new NativeScene(SOURCE, keys.map((key, i) => ({
+    key, label: 'same', position: [i, 0, 0], rotationDegrees: [0,0,0], scale: [1,1,1],
+  })));
+  const large = (part, offset) => {
+    const chunk = mapChunk(part, offset);
+    const positions = Buffer.alloc(90_000 * 12);
+    chunk.surface.positions.copy(positions);
+    chunk.surface.positions = positions;
+    return chunk;
+  };
+  const left = scene.select(scene.state().stamp, keys[0]);
+  const edit = scene.set(left.stamp, keys[0], 'position-y', 2);
+  scene.installMapModel(edit.stamp, [large(keys[0], '910')], keys.slice(1, 6));
+  const right = scene.select(scene.state().stamp, keys[6]);
+  const both = scene.installMapModel(right.stamp, [large(keys[6], '911')], keys.slice(7));
+  assert.deepEqual(both.mapResidency, { models: 1, instances: 6, evictedModels: 1 });
+  const old = scene.select(both.stamp, keys[0]);
+  assert.equal(old.mapSurface, undefined);
+  assert.equal(old.selected.position[1], 2);
+  assert.equal(old.dirty, true);
+  const tooBig = Array.from({ length: 2 }, (_, i) => {
+    const chunk = large(keys[0], '910');
+    chunk.source.mesh = i;
+    return chunk;
+  });
+  assert.throws(() => scene.installMapModel(old.stamp, tooBig, keys.slice(1, 6)), /Capacity/);
+  assert.deepEqual(scene.state(), old);
+  assert.equal(scene.select(old.stamp, keys[11]).mapSurface.modelOffset, '911');
+  assert.equal(scene.undo(scene.state().stamp).dirty, false);
+});

@@ -27,6 +27,7 @@ export interface NativeSceneState {
   skinAvailable?: boolean;
   pickedSurface?: { faceSet: number; primitiveStart: number; frameDraw: number; vertices: number[]; mapIdentity?: NativeMapSurfaceSource };
   mapSurface?: NativeMapSurfaceSource;
+  mapResidency?: { models: number; instances: number; evictedModels: number };
   mapModelStatus?: NativeMapModelStatus;
   materialSource?: NativeMaterialSource;
   uvSets?: number;
