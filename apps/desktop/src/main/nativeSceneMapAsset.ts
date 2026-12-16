@@ -28,7 +28,7 @@ export function buildNativeSelectedMapSurface(input: {
   const surface = model?.surfaces?.[0];
   if (!surface || typeof payload.materialIndex !== 'number') return undefined;
   // Map surfaces are inspected, not edited as loose FLVER files. Do not pass skin or write authority.
-  const { skin: _skin, ...staticSurface } = surface;
+  const { skin: _skin, materialSource: _material, uvSets: _uv, ...staticSurface } = surface;
   return { surface: { ...staticSurface, key: input.part },
     source: { part: input.part, modelOffset: input.binding.modelOffset, resource: input.resource,
       revision: payload.sourceHash, mesh: 0, materialSlot: payload.materialIndex, faceSet: surface.faceSet,

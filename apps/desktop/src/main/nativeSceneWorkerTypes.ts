@@ -1,4 +1,5 @@
 import type {
+  NativeMaterialInput, NativeMaterialSource,
   NativeMapSurfaceSource, NativeMotionFootRequest, NativeMotionResult,
   NativeSceneAction, NativeSceneBounds, NativeSceneCamera, NativeSceneChange, NativeSceneField,
   NativeSceneFrameStamp, NativeSceneKey, NativeSceneLayout, NativeSceneObject, NativeSceneRigDefinition,
@@ -33,6 +34,8 @@ export interface NativeSceneSurface {
   sourcePrimitives: Uint8Array;
   color: [number, number, number];
   skin?: NativeFlverSkin;
+  uvSets?: Uint8Array[];
+  materialSource?: NativeMaterialSource;
 }
 export interface NativeSceneProjection {
   source: NativeSceneSource;
@@ -86,6 +89,7 @@ export interface NativeSceneInstance {
   skinRig(stamp: NativeSceneStamp): NativeSceneRigDefinition;
   installMapSurface(stamp: NativeSceneStamp, surface: NativeSceneSurface, source: NativeMapSurfaceSource): NativeSceneState;
   rehearseMap(stamp: NativeSceneStamp): NativeSceneRehearsal;
+  previewMaterial(stamp: NativeSceneStamp, input?: NativeMaterialInput): NativeSceneState;
   skinTransfer(stamp: NativeSceneStamp, slot: number, donor: number, receiver: number,
     units: number, locked: number[]): NativeSceneState;
   skinPose(stamp: NativeSceneStamp, bone: number, degrees: number): NativeSceneState;

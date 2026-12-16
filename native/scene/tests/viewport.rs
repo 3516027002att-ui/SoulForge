@@ -188,3 +188,44 @@ fn bad_triangles_cannot_be_rendered_as_confirmed_source_primitives() {
         Some(ViewportError::InvalidGeometry)
     );
 }
+
+#[test]
+fn a_project_texture_uses_native_uv_without_changing_the_picked_primitive() {
+    let mut view = Viewport::default();
+    let s = scene();
+    let draw = [item(
+        A,
+        quad(-1.0, 1.0, 71),
+        DrawRole::Surface,
+        [152, 120, 85],
+    )];
+    let pixels = vec![
+        255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255,
+    ];
+    let uv: Arc<[[f32; 2]]> = vec![[0.0, 1.0], [1.0, 1.0], [0.0, 0.0], [1.0, 0.0]].into();
+    let layer =
+        DrawTexturePreview::new(0, 2, 2, pixels.clone(), Arc::clone(&uv), WrapMode::Clamp).unwrap();
+    let frame = view
+        .render_with_texture(&s, LAYOUT, CAMERA, &draw, Some(&layer))
+        .unwrap();
+    let at = |x: usize, y: usize| &frame.rgba[(y * 80 + x) * 4..(y * 80 + x + 1) * 4];
+    assert_eq!(at(27, 17), &[255, 0, 0, 255]);
+    assert_eq!(at(53, 17), &[0, 255, 0, 255]);
+    assert_eq!(at(27, 43), &[0, 0, 255, 255]);
+    assert_eq!(at(53, 43), &[255, 255, 0, 255]);
+    view.present(&s, frame.stamp).unwrap();
+    assert_eq!(
+        view.hit(&s, frame.stamp, 1, 27, 43)
+            .unwrap()
+            .unwrap()
+            .element,
+        HitElement::Surface(71)
+    );
+
+    let mut transparent = pixels;
+    transparent[3] = 0;
+    assert!(matches!(
+        DrawTexturePreview::new(0, 2, 2, transparent, uv, WrapMode::Clamp),
+        Err(ViewportError::InvalidGeometry)
+    ));
+}

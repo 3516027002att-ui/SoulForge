@@ -1,4 +1,5 @@
 import type { NativeFlverBone, NativeFlverSkin, NativeSceneProjection, NativeSceneSource, NativeSceneSurface } from './nativeSceneWorkerTypes.js';
+import type { NativeMaterialSource } from '@soulforge/shared';
 
 const MAX_VERTICES = 100_000;
 const MAX_INDICES = 300_000;
@@ -18,6 +19,22 @@ function integer(value: unknown, minimum: number, maximum: number): value is num
 
 function finiteVector(value: unknown): value is [number, number, number] {
   return Array.isArray(value) && value.length === 3 && value.every(v => typeof v === 'number' && Number.isFinite(v));
+}
+function sourceMaterial(value: unknown, slot: number): NativeMaterialSource | undefined {
+  const row = record(value);
+  const label = (item: unknown): item is string => typeof item === 'string' && item.length <= 256 && !/[\u0000-\u001f]/u.test(item);
+  if (!row || row.slot !== slot || slot < 0 || !label(row.name) || !label(row.shader) ||
+      !Array.isArray(row.textures) || row.textures.length > 32) return undefined;
+  const textures: NativeMaterialSource['textures'] = [];
+  const known = new Set<number>();
+  for (const input of row.textures) {
+    const texture = record(input);
+    if (!texture || !integer(texture.slot, 0, 1_048_576) || known.has(texture.slot)
+        || !label(texture.role) || !label(texture.name)) return undefined;
+    known.add(texture.slot);
+    textures.push({ slot: texture.slot, role: texture.role, name: texture.name });
+  }
+  return { slot, name: row.name, shader: row.shader, textures };
 }
 function skinProjection(value: unknown, vertices: number): NativeFlverSkin | undefined {
   const data = record(value);
@@ -67,10 +84,16 @@ export function buildNativeModelSurface(input: {
   if (!positions || !indices || !sourcePrimitives) return undefined;
 
   const skin = skinProjection(mesh.exactSkin, mesh.vertexCount);
+  const material = sourceMaterial(mesh.sourceMaterial, mesh.materialIndex);
+  const uv = material && Array.isArray(mesh.nativeUvSetsBase64) &&
+    mesh.nativeUvSetsBase64.length > 0 && mesh.nativeUvSetsBase64.length <= 4
+    ? mesh.nativeUvSetsBase64.map(value => boundedBase64(value, mesh.vertexCount as number * 8)) : [];
   const surface: NativeSceneSurface = {
     key, faceSet: mesh.faceSet, indexBytes: mesh.indexBytes, positions, indices, sourcePrimitives,
     color: [116 + (mesh.materialIndex & 15), 154, 187],
     ...(skin ? { skin } : {}),
+    ...(material ? { materialSource: material } : {}),
+    ...(uv.length && uv.every((item): item is Buffer => item !== undefined) ? { uvSets: uv } : {}),
   };
   return { source, rows: [row], omitted: 0, surfaces: [surface] };
 }

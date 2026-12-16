@@ -13,7 +13,8 @@ use skin_preview::{
     NativeExportRig, NativeFlverSkin, NativeWeightChange, PreviewVertex, SkinPreview,
 };
 use soulforge_scene::{
-    DrawItem, DrawRole, HitElement, Mesh, ObjectKey, Scene, SceneObject, Triangle, Viewport,
+    DrawItem, DrawRole, DrawTexturePreview, HitElement, Mesh, ObjectKey, Scene, SceneObject,
+    TextureDraft, Triangle, Viewport, WrapMode,
 };
 use std::sync::Arc;
 use wire::*;
@@ -22,6 +23,9 @@ use wire::*;
 pub struct NativeState {
     pub picked_surface: Option<NativeSurfaceHit>,
     pub map_surface: Option<NativeMapSurfaceSource>,
+    pub material_source: Option<NativeMaterialSource>,
+    pub uv_sets: u32,
+    pub material_preview: Option<NativeMaterialPreview>,
     pub skin_available: bool,
     pub stamp: NativeStamp,
     pub selected: Option<NativeObject>,
@@ -70,6 +74,44 @@ pub struct NativeSurface {
     pub source_primitives: Buffer,
     pub color: Vec<u32>,
     pub skin: Option<NativeFlverSkin>,
+    pub uv_sets: Option<Vec<Buffer>>,
+    pub material_source: Option<NativeMaterialSource>,
+}
+
+#[napi(object)]
+#[derive(Clone)]
+pub struct NativeMaterialSlot {
+    pub slot: u32,
+    pub role: String,
+    pub name: String,
+}
+#[napi(object)]
+#[derive(Clone)]
+pub struct NativeMaterialSource {
+    pub slot: u32,
+    pub name: String,
+    pub shader: String,
+    pub textures: Vec<NativeMaterialSlot>,
+}
+#[napi(object)]
+#[derive(Clone)]
+pub struct NativeMaterialPreview {
+    pub uv: u32,
+    pub mip: u32,
+    pub wrap: String,
+}
+#[napi(object)]
+pub struct NativeMaterialInput {
+    pub dds: Buffer,
+    pub uv: u32,
+    pub mip: u32,
+    pub wrap: String,
+}
+
+struct MeshMaterial {
+    source: NativeMaterialSource,
+    uv: Vec<Arc<[[f32; 2]]>>,
+    active: Option<(DrawTexturePreview, NativeMaterialPreview)>,
 }
 
 #[napi(object)]
@@ -102,6 +144,7 @@ pub struct NativeScene {
     picked_surface: Option<NativeSurfaceHit>,
     skin: Option<SkinPreview>,
     map_surface: Option<MountedSurface>,
+    material: Option<MeshMaterial>,
 }
 
 #[napi]
@@ -127,6 +170,7 @@ impl NativeScene {
             let mut draws = Vec::with_capacity(surfaces.len());
             let mut ordinals = Vec::with_capacity(surfaces.len());
             let mut skin = None;
+            let mut material = None;
             let mut bounds: Option<([f64; 3], [f64; 3])> = None;
             let skin_allowed = surfaces.len() == 1;
             for (draw, surface) in surfaces.into_iter().enumerate() {
@@ -151,6 +195,24 @@ impl NativeScene {
                         )
                         .ok()
                     });
+                    if let Some(source) = surface.material_source {
+                        let uv = surface
+                            .uv_sets
+                            .and_then(|sets| {
+                                if sets.is_empty() || sets.len() > 4 {
+                                    return None;
+                                }
+                                sets.into_iter()
+                                    .map(|data| decode_scene_uv(&data, mesh.positions().len()))
+                                    .collect::<Option<Vec<_>>>()
+                            })
+                            .unwrap_or_default();
+                        material = Some(MeshMaterial {
+                            source,
+                            uv,
+                            active: None,
+                        });
+                    }
                 }
                 let color =
                     <[u32; 3]>::try_from(surface.color).map_err(|_| invalid("InvalidColor"))?;
@@ -181,6 +243,7 @@ impl NativeScene {
                 picked_surface: None,
                 skin,
                 map_surface: None,
+                material,
             });
         }
         let mesh = Arc::new(marker_mesh(marker_size(&scene))?);
@@ -206,6 +269,7 @@ impl NativeScene {
             picked_surface: None,
             skin: None,
             map_surface: None,
+            material: None,
         })
     }
 
@@ -222,6 +286,20 @@ impl NativeScene {
                 .map_surface
                 .as_ref()
                 .map(|surface| surface.source.clone()),
+            material_source: self
+                .material
+                .as_ref()
+                .map(|material| material.source.clone()),
+            uv_sets: self
+                .material
+                .as_ref()
+                .map_or(0, |material| material.uv.len() as u32),
+            material_preview: self.material.as_ref().and_then(|material| {
+                material
+                    .active
+                    .as_ref()
+                    .map(|(_, description)| description.clone())
+            }),
             skin_available: self.skin.is_some(),
             stamp: self.scene.stamp().into(),
             selected: self
@@ -444,6 +522,8 @@ impl NativeScene {
                 .is_some_and(|rev| rev.len() != 64 || !rev.bytes().all(|ch| ch.is_ascii_hexdigit()))
             || number_id(&source.model_offset)? == 0
             || input.skin.is_some()
+            || input.uv_sets.is_some()
+            || input.material_source.is_some()
         {
             return Err(invalid("InvalidMapSurface"));
         }
@@ -492,14 +572,73 @@ impl NativeScene {
     }
 
     #[napi]
+    pub fn preview_material(
+        &mut self,
+        stamp: NativeStamp,
+        overlay: Option<NativeMaterialInput>,
+    ) -> Result<NativeState> {
+        let stamp = stamp.try_into()?;
+        self.assert_current(stamp)?;
+        let material = self
+            .material
+            .as_mut()
+            .ok_or_else(|| invalid("UnsupportedField"))?;
+        let next = match overlay {
+            Some(payload) => {
+                let uv = material
+                    .uv
+                    .get(payload.uv as usize)
+                    .ok_or_else(|| invalid("UnsupportedField"))?;
+                let wrap = match payload.wrap.as_str() {
+                    "clamp" => WrapMode::Clamp,
+                    "repeat" => WrapMode::Repeat,
+                    _ => return Err(invalid("InvalidMaterialPreview")),
+                };
+                if payload.dds.len() > 8 * 1024 * 1024 {
+                    return Err(invalid("Capacity"));
+                }
+                let texture =
+                    TextureDraft::open_standalone(payload.dds.to_vec()).map_err(rejected)?;
+                let image = texture.preview(payload.mip as usize).map_err(rejected)?;
+                let layer = DrawTexturePreview::new(
+                    0,
+                    image.width,
+                    image.height,
+                    image.pixels,
+                    Arc::clone(uv),
+                    wrap,
+                )
+                .map_err(|_| invalid("InvalidMaterialPreview"))?;
+                Some((
+                    layer,
+                    NativeMaterialPreview {
+                        uv: payload.uv,
+                        mip: payload.mip,
+                        wrap: payload.wrap,
+                    },
+                ))
+            }
+            None if material.active.is_none() => return Ok(self.state()),
+            None => None,
+        };
+        self.scene.revise_projection(stamp).map_err(rejected)?;
+        material.active = next;
+        self.picked_surface = None;
+        Ok(self.state())
+    }
+
+    #[napi]
     pub fn frame(&mut self, layout: NativeLayout, camera: NativeCamera) -> Result<NativeImage> {
         let output = self
             .viewport
-            .render(
+            .render_with_texture(
                 &self.scene,
                 layout.try_into()?,
                 camera.try_into()?,
                 &self.draws,
+                self.material
+                    .as_ref()
+                    .and_then(|material| material.active.as_ref().map(|(preview, _)| preview)),
             )
             .map_err(rejected)?;
         Ok(NativeImage {
@@ -569,6 +708,21 @@ impl NativeScene {
         }
         Ok(())
     }
+}
+
+fn decode_scene_uv(bytes: &[u8], vertices: usize) -> Option<Arc<[[f32; 2]]>> {
+    if bytes.len() != vertices.checked_mul(8)? {
+        return None;
+    }
+    bytes
+        .chunks_exact(8)
+        .map(|part| {
+            let a = f32::from_le_bytes(part[..4].try_into().ok()?);
+            let b = f32::from_le_bytes(part[4..].try_into().ok()?);
+            (a.is_finite() && b.is_finite()).then_some([a, b])
+        })
+        .collect::<Option<Vec<_>>>()
+        .map(Arc::from)
 }
 
 fn decode_surface(

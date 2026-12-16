@@ -119,6 +119,70 @@ pub struct DrawItem {
     pub color: [u8; 3],
 }
 
+#[derive(Clone, Copy)]
+pub enum WrapMode {
+    Clamp,
+    Repeat,
+}
+
+/// A disposable project preview, not a game material or shader declaration.
+/// Only opaque data is accepted so the visible pixel and native hit agree.
+pub struct DrawTexturePreview {
+    draw: usize,
+    width: usize,
+    height: usize,
+    rgba: Box<[u8]>,
+    uv: Arc<[[f32; 2]]>,
+    wrap: WrapMode,
+}
+
+impl DrawTexturePreview {
+    pub fn new(
+        draw: usize,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+        uv: Arc<[[f32; 2]]>,
+        wrap: WrapMode,
+    ) -> Result<Self, ViewportError> {
+        let expected = u64::from(width) * u64::from(height);
+        if width == 0
+            || height == 0
+            || expected > MAX_PIXELS as u64
+            || rgba.len() as u64 != expected * 4
+            || rgba.chunks_exact(4).any(|pixel| pixel[3] != 255)
+            || uv.is_empty()
+            || !uv.iter().flatten().copied().all(f32::is_finite)
+        {
+            return Err(ViewportError::InvalidGeometry);
+        }
+        Ok(Self {
+            draw,
+            width: width as usize,
+            height: height as usize,
+            rgba: rgba.into(),
+            uv,
+            wrap,
+        })
+    }
+    fn sample(&self, uv: [[f32; 2]; 3], w: [f64; 3], inv_area: f64) -> &[u8] {
+        let [u, v] = std::array::from_fn(|i| {
+            let raw = (w[0] * f64::from(uv[0][i])
+                + w[1] * f64::from(uv[1][i])
+                + w[2] * f64::from(uv[2][i]))
+                * inv_area;
+            match self.wrap {
+                WrapMode::Clamp => raw.clamp(0.0, 1.0),
+                WrapMode::Repeat => raw.rem_euclid(1.0),
+            }
+        });
+        let x = ((u * self.width as f64) as usize).min(self.width - 1);
+        let y = ((v * self.height as f64) as usize).min(self.height - 1);
+        let offset = (y * self.width + x) * 4;
+        &self.rgba[offset..offset + 4]
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ViewportLayout {
     pub epoch: u64,
@@ -190,6 +254,17 @@ impl Viewport {
         camera: Camera,
         draws: &[DrawItem],
     ) -> Result<Image, ViewportError> {
+        self.render_with_texture(scene, layout, camera, draws, None)
+    }
+
+    pub fn render_with_texture(
+        &mut self,
+        scene: &Scene,
+        layout: ViewportLayout,
+        camera: Camera,
+        draws: &[DrawItem],
+        preview: Option<&DrawTexturePreview>,
+    ) -> Result<Image, ViewportError> {
         let pixel_count = (layout.width as usize)
             .checked_mul(layout.height as usize)
             .ok_or(ViewportError::Capacity)?;
@@ -207,6 +282,13 @@ impl Viewport {
         }
         if !camera.is_valid() {
             return Err(ViewportError::InvalidCamera);
+        }
+        if let Some(preview) = preview {
+            if !draws.get(preview.draw).is_some_and(|row| {
+                row.role == DrawRole::Surface && row.mesh.positions.len() == preview.uv.len()
+            }) {
+                return Err(ViewportError::InvalidGeometry);
+            }
         }
         if self.layout != Some(layout) {
             self.layout = Some(layout);
@@ -261,6 +343,7 @@ impl Viewport {
         let mid_y = f64::from(layout.height) * 0.5;
         let mut screen = Vec::new();
         for (draw_index, draw) in draws.iter().enumerate() {
+            let texture = preview.filter(|preview| preview.draw == draw_index);
             let transform = scene
                 .transform(draw.key)
                 .ok_or(ViewportError::MissingObject)?;
@@ -290,7 +373,9 @@ impl Viewport {
             for tri in draw.mesh.triangles.iter() {
                 let vertices = tri.indices.map(|i| screen[i as usize]);
                 let id = hits.len() as u32;
-                if raster.triangle(vertices, [color[0], color[1], color[2], 255], id)? {
+                let sample =
+                    texture.map(|preview| (preview, tri.indices.map(|i| preview.uv[i as usize])));
+                if raster.triangle(vertices, [color[0], color[1], color[2], 255], id, sample)? {
                     hits.push(Hit {
                         key: draw.key,
                         draw: draw_index as u32,
@@ -384,6 +469,7 @@ impl Raster {
         points: [DVec3; 3],
         color: [u8; 4],
         id: u32,
+        sample: Option<(&DrawTexturePreview, [[f32; 2]; 3])>,
     ) -> Result<bool, ViewportError> {
         let [a, b, c] = points;
         let area = edge(a, b, c.x, c.y);
@@ -431,7 +517,10 @@ impl Raster {
                     if z < self.depth[i] {
                         self.depth[i] = z;
                         self.pixel_hits[i] = id;
-                        self.rgba[i * 4..i * 4 + 4].copy_from_slice(&color);
+                        let visible = sample.map_or(color.as_slice(), |(preview, uv)| {
+                            preview.sample(uv, w, inv_area)
+                        });
+                        self.rgba[i * 4..i * 4 + 4].copy_from_slice(visible);
                         wrote = true;
                     }
                 }

@@ -4626,11 +4626,30 @@ internal sealed class BridgeCommandService
             }
             catch (InvalidDataException) { /* Valid geometry does not imply a valid rig. */ }
         }
+        object? sourceMaterial = null;
+        if (includeSkin && mesh.MaterialIndex >= 0 && mesh.MaterialIndex < document.Materials.Count)
+        {
+            var material = document.Materials[mesh.MaterialIndex];
+            var textureSlots = document.GetTextureSlots();
+            if (material.TextureCount is >= 0 and <= 32 && material.FirstTextureIndex >= 0 &&
+                (long)material.FirstTextureIndex + material.TextureCount <= textureSlots.Count)
+            {
+                string Leaf(string name) => Path.GetFileName(name.Replace('\\', '/'));
+                sourceMaterial = new {
+                    slot = mesh.MaterialIndex, material.Name, shader = Leaf(material.MtdPath),
+                    textures = textureSlots.Skip(material.FirstTextureIndex).Take(material.TextureCount)
+                        .Select(slot => new { slot = slot.Index, role = slot.Type, name = Leaf(slot.Path) }).ToArray()
+                };
+            }
+        }
+        var geometry = includeSkin ? document.GetMeshGeometryDescriptor(meshIndex) : null;
+        var nativeUvSetsBase64 = geometry is { UvSetCount: > 0 and <= 4 }
+            ? document.GetMeshUVSetsBase64(meshIndex, maximumVertices) : null;
         return BridgeResult<object>.Partial(file, domain, Array.Empty<Diagnostic>(), new {
             sourceHash = document.SourceHash, meshIndex, faceSet, mesh.MaterialIndex, mesh.VertexCount,
             indexBytes = document.GetMeshIndexSize(meshIndex) / 8, indexCount = checked(nativePrimitiveStarts.Count * 3),
             positionsBase64 = positions, indicesBase64 = indices, nativePrimitivesBase64 = Convert.ToBase64String(starts),
-            exactSkin, mapBinding
+            exactSkin, mapBinding, sourceMaterial, nativeUvSetsBase64
         });
     }
 

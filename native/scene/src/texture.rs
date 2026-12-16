@@ -57,6 +57,11 @@ fn read(bytes: &[u8], at: usize) -> Result<u32, TextureError> {
 }
 
 impl TextureDraft {
+    pub fn open_standalone(bytes: Vec<u8>) -> Result<Self, TextureError> {
+        let mip_count = read(&bytes, 28)?.max(1);
+        Self::open(bytes, mip_count)
+    }
+
     pub fn open(bytes: Vec<u8>, expected_mips: u32) -> Result<Self, TextureError> {
         if bytes.len() > MAX_DDS {
             return Err(TextureError::Capacity);

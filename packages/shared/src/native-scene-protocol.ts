@@ -27,7 +27,14 @@ export interface NativeSceneState {
   skinAvailable?: boolean;
   pickedSurface?: { faceSet: number; primitiveStart: number; frameDraw: number; vertices: number[] };
   mapSurface?: NativeMapSurfaceSource;
+  materialSource?: NativeMaterialSource;
+  uvSets?: number;
+  materialPreview?: { uv: number; mip: number; wrap: 'clamp' | 'repeat' };
 }
+export interface NativeMaterialSource {
+  slot: number; name: string; shader: string; textures: Array<{ slot: number; role: string; name: string }>;
+}
+export interface NativeMaterialInput { dds: Uint8Array; uv: number; mip: number; wrap: 'clamp' | 'repeat' }
 export interface NativeMapSurfaceSource {
   part: NativeSceneKey; modelOffset: string; resource: string; revision: string;
   outerRevision?: string; binderEntry?: number; mesh: number; materialSlot: number; faceSet: number;
@@ -169,6 +176,7 @@ export type NativeSceneRequest =
   | { kind: 'set'; lease: string; stamp: NativeSceneStamp; key: NativeSceneKey; field: NativeSceneField; value: number }
   | { kind: 'draft'; lease: string }
   | { kind: 'rehearse-map'; lease: string; stamp: NativeSceneStamp }
+  | { kind: 'material-preview'; lease: string; stamp: NativeSceneStamp; input?: NativeMaterialInput }
   | { kind: 'skin-vertex'; lease: string; stamp: NativeSceneStamp; slot: number }
   | { kind: 'skin-rig'; lease: string; stamp: NativeSceneStamp }
   | { kind: 'skin-transfer'; lease: string; stamp: NativeSceneStamp; slot: number; donor: number; receiver: number; units: number; locked: number[] }
@@ -274,6 +282,15 @@ export function decodeNativeSceneRequest(input: unknown): NativeSceneRequest {
   }
   const lease = text(r.lease, 64);
   switch (kind) {
+    case 'material-preview': {
+      if (r.input === undefined) return { kind, lease, stamp: stamp(r.stamp) };
+      const b = record(r.input);
+      if (!(b.dds instanceof Uint8Array) || b.dds.byteLength < 148 || b.dds.byteLength > 8 * 1024 * 1024 ||
+          (b.wrap !== 'clamp' && b.wrap !== 'repeat')) throw new TypeError('native-material-input');
+      return { kind, lease, stamp: stamp(r.stamp), input: {
+        dds: b.dds, uv: natural(b.uv, 3), mip: natural(b.mip, 32), wrap: b.wrap,
+      } };
+    }
     case 'texture-frame': return { kind, lease, mip: natural(r.mip, 32) };
     case 'texture-discard': return { kind, lease };
     case 'texture-export': return { kind, lease, stamp: stamp(r.stamp) };

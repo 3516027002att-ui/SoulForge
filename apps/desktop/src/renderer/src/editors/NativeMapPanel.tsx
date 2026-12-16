@@ -6,6 +6,7 @@ import type {
 import { WorkbenchLayout } from '../workbench/WorkbenchLayout.js';
 import { NativeSceneCanvas, type NativeSceneDispatch } from './NativeSceneCanvas.js';
 import { NativeSkinControls } from './NativeSkinControls.js';
+import { NativeMaterialPreview } from './NativeMaterialPreview.js';
 import './NativeMapPanel.css';
 
 type Opened = Extract<NativeSceneReply, { ok: true; kind: 'opened' }>;
@@ -214,7 +215,7 @@ export function NativeMapPanel({ invoke, resource, label, exit, mode = 'map' }: 
     toolbar={<div className="native-map-toolbar">
       <button type="button" className="button" onClick={exit}>返回原视口</button>
       <strong>{label}</strong>
-      <span>{mode === 'model' ? '原网格预览 · 中性材料 · 支持的权重仅编辑草稿' : '软件摆放预览 · 可读取选中原网格 · 仅草稿'}</span>
+      <span>{mode === 'model' ? '原网格预览 · 可试贴图 · 支持的权重仅编辑草稿' : '软件摆放预览 · 可读取选中原网格 · 仅草稿'}</span>
       {mode === 'model' && <form className="native-map-toolbar" onSubmit={event => {
         event.preventDefault();
         if (/^(0|[1-9][0-9]*)$/.test(meshName) && Number(meshName) <= 65_535) {
@@ -304,6 +305,8 @@ export function NativeMapPanel({ invoke, resource, label, exit, mode = 'map' }: 
           </p>}
           {mode === 'model' && opened && state && <NativeSkinControls lease={opened.lease} state={state}
             busy={busy} send={send} mutate={mutate} fail={fail} />}
+          {mode === 'model' && opened && state && <NativeMaterialPreview key={opened.lease}
+            lease={opened.lease} state={state} busy={busy} mutate={mutate} fail={fail} />}
           {(state?.dirty || pending) && <button type="button" className="button"
             onClick={() => setConfirmDiscard(true)} disabled={busy}>放弃本场景草稿…</button>}
           {confirmDiscard && (opened || pending) && <p className="native-map-toolbar">

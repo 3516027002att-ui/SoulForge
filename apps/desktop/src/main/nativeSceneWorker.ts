@@ -32,6 +32,7 @@ function toNativeSurface(surface: NativeSceneSurface): NativeSceneSurface {
     ...surface, positions: buffer(surface.positions), indices: buffer(surface.indices),
     sourcePrimitives: buffer(surface.sourcePrimitives),
     ...(surface.skin ? { skin: { ...surface.skin, weights: buffer(surface.skin.weights), joints: buffer(surface.skin.joints) } } : {}),
+    ...(surface.uvSets ? { uvSets: surface.uvSets.map(buffer) } : {}),
   };
 }
 
@@ -94,6 +95,11 @@ function dispatch(command: NativeSceneWorkerCommand): NativeSceneWorkerValue {
     case 'install-map-surface': return { kind: 'state', state: scene.installMapSurface(command.stamp,
       toNativeSurface(command.projection.surface), command.projection.source) };
     case 'rehearse-map': return { kind: 'rehearsed-map', evidence: scene.rehearseMap(command.stamp) };
+    case 'material-preview': {
+      const input = command.input;
+      return { kind: 'state', state: scene.previewMaterial(command.stamp, input
+        ? { ...input, dds: Buffer.from(input.dds.buffer, input.dds.byteOffset, input.dds.byteLength) } : undefined) };
+    }
     case 'list': return { kind: 'list', rows: scene.list(command.first, command.size) };
     case 'frame': {
       const frame = scene.frame(command.layout, command.camera);
