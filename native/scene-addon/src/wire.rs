@@ -266,3 +266,57 @@ pub fn invalid(name: &str) -> Error {
 pub fn rejected(error: impl std::fmt::Debug) -> Error {
     invalid(&format!("{error:?}"))
 }
+
+#[napi(object)]
+pub struct NativeDraftSource {
+    pub resource: String,
+    pub layer: String,
+    pub revision: String,
+    pub outer_revision: Option<String>,
+}
+
+impl From<&Source> for NativeDraftSource {
+    fn from(source: &Source) -> Self {
+        NativeDraftSource {
+            resource: source.resource.clone(),
+            revision: source.revision.clone(),
+            layer: match source.layer {
+                SourceLayer::Base => "base",
+                SourceLayer::Overlay => "overlay",
+                SourceLayer::Project => "project",
+            }
+            .into(),
+            outer_revision: source.outer_revision.clone(),
+        }
+    }
+}
+
+impl NativeDraftSource {
+    pub(crate) fn bind(self, active: &Source) -> Result<Source> {
+        let source = NativeSource {
+            mount: active.mount.clone(),
+            resource: self.resource,
+            revision: self.revision,
+            layer: self.layer,
+            outer_revision: self.outer_revision,
+        };
+        let source: Source = source.try_into()?;
+        if source != *active {
+            return Err(invalid("StaleState"));
+        }
+        Ok(source)
+    }
+}
+
+// Receiving a JS number as a napi u32 would silently truncate or wrap it.
+pub fn exact_u32(value: f64) -> Result<u32> {
+    let encoded = value as u32;
+    if f64::from(encoded) != value {
+        return Err(invalid("InvalidValue"));
+    }
+    Ok(encoded)
+}
+
+pub fn exact_u8(value: f64) -> Result<u8> {
+    u8::try_from(exact_u32(value)?).map_err(|_| invalid("UnsupportedWeights"))
+}

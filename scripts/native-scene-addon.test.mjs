@@ -95,7 +95,43 @@ test('FLVER original triangle and UNORM8 weight lanes stay tied to the same nati
     { vertex: 0, lane: 0, bone: 0, before: 100, after: 90 },
     { vertex: 0, lane: 1, bone: 1, before: 155, after: 165 },
   ]);
-  assert.equal(scene.undo(edited.stamp).dirty, false);
+  assert.equal(edited.canUndo, true);
+  const skinFile = JSON.parse(JSON.stringify(scene.exportSkinDraft(edited.stamp)));
+  const { mount: _mount, ...origin } = SOURCE;
+  assert.deepEqual(skinFile, { kind: 'soulforge-skin-draft', schema: 1, source: origin, mesh: 2,
+    faceSet: 7, weights: scene.skinDraft() });
+  const undone = scene.undo(edited.stamp);
+  assert.equal(undone.dirty, false);
+  assert.equal(undone.canRedo, true);
+  const redone = scene.redo(undone.stamp);
+  assert.equal(redone.canRedo, false);
+  assert.deepEqual(scene.skinDraft(), skinFile.weights);
+  const reopened = new NativeScene({ ...SOURCE, mount: 'peer' }, [row], [mesh]);
+  const peer = reopened.skinPose(reopened.state().stamp, 1, 60);
+  const beforeMerge = reopened.frame(layout, camera);
+  reopened.present(beforeMerge.stamp);
+  assert.deepEqual(reopened.reviewSkinDraft(peer.stamp, skinFile, []),
+    [{ current: 100, conflict: false }, { current: 155, conflict: false }]);
+  assert.throws(() => reopened.applySkinDraft(peer.stamp, skinFile, [1]), /LockedInfluence/);
+  for (const wrong of [
+    { mesh: 3 }, { faceSet: 4 }, { schema: 1.1 }, { source: { ...origin, outerRevision: 'other' } },
+    { weights: skinFile.weights.map(x => ({ ...x, after: x.after + 256 })) },
+    { weights: skinFile.weights.map(x => ({ ...x, lane: x.lane + 0.5 })) },
+    { weights: skinFile.weights.map(x => ({ ...x, vertex: 0x100000000 })) },
+    { weights: skinFile.weights.map(x => ({ ...x, bone: 1 - x.bone })) },
+  ]) assert.throws(() => reopened.applySkinDraft(peer.stamp, { ...skinFile, ...wrong }, []));
+  assert.deepEqual(reopened.state(), peer);
+  for (const locked of [[0.5], [0,0], [512], [-1]]) {
+    assert.throws(() => reopened.reviewSkinDraft(peer.stamp, skinFile, locked));
+  }
+  assert.throws(() => reopened.skinTransfer(peer.stamp, 0, 0, 1, 2.5, []));
+  assert.throws(() => reopened.skinTransfer(peer.stamp, 0x100000000, 0, 1, 10, []));
+  const merged = reopened.applySkinDraft(peer.stamp, skinFile, []);
+  assert.throws(() => reopened.pick(beforeMerge.stamp, '1', 40, 30), /StaleFrame/);
+  assert.deepEqual(reopened.skinDraft(), skinFile.weights);
+  assert.notDeepEqual(reopened.frame(layout, camera).rgba, beforeMerge.rgba);
+  assert.equal(reopened.undo(merged.stamp).canRedo, true);
+  assert.deepEqual(reopened.frame(layout, camera).rgba, beforeMerge.rgba);
   assert.equal(weights[0], 100);
   bones[1].referenceFkMatrix[12] = 123;
   const incompatible = new NativeScene(SOURCE, [row], [mesh]);

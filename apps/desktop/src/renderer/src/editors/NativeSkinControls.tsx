@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactElement } from 'react';
 import type { NativeSceneRequest, NativeSceneState, NativeSkinVertex } from '@soulforge/shared';
+import { NativeSkinDraftExchange } from './NativeSkinDraftExchange.js';
 import type { NativeSceneDispatch } from './NativeSceneCanvas.js';
 
 async function exportSkeleton(
@@ -25,6 +26,7 @@ export function NativeSkinControls(props: {
   lease: string;
   state: NativeSceneState;
   busy: boolean;
+  exchange: boolean;
   send: NativeSceneDispatch;
   mutate(request: NativeSceneRequest): Promise<boolean>;
   fail(code: string): void;
@@ -33,7 +35,7 @@ export function NativeSkinControls(props: {
   const vertices = state.pickedSurface?.vertices;
   const signature = vertices?.join(',') ?? '';
   const [chosen, setChosen] = useState(0);
-  const [vertex, setVertex] = useState<NativeSkinVertex>();
+  const [snapshot, setSnapshot] = useState<{ vertex: NativeSkinVertex; stamp: NativeSceneState['stamp'] }>();
   const [donor, setDonor] = useState(0);
   const [receiver, setReceiver] = useState(1);
   const [units, setUnits] = useState('10');
@@ -41,8 +43,10 @@ export function NativeSkinControls(props: {
   const [angle, setAngle] = useState('45');
 
   useEffect(() => {
-    setChosen(0); setVertex(undefined); setLocked([]);
+    setChosen(0); setSnapshot(undefined);
   }, [signature, lease]);
+
+  useEffect(() => { setLocked([]); }, [lease]);
 
   const slot = vertices?.[chosen];
   useEffect(() => {
@@ -50,19 +54,27 @@ export function NativeSkinControls(props: {
     let gone = false;
     void send({ kind: 'skin-vertex', lease, stamp: state.stamp, slot }).then(result => {
       if (gone) return;
-      if (result.ok && result.kind === 'skin-vertex') setVertex(result.vertex);
+      if (result.ok && result.kind === 'skin-vertex') setSnapshot({ vertex: result.vertex, stamp: state.stamp });
       else if (!result.ok) fail(result.code);
     }).catch(() => { if (!gone) fail('worker-failed'); });
     return () => { gone = true; };
-  }, [fail, lease, send, slot, state.skinAvailable, state.stamp]);
+  }, [fail, lease, send, signature, slot, state.skinAvailable, state.stamp]);
 
   if (!state.skinAvailable) return <p>此网格没有可核对的原权重与绑定姿势，只显示静态网格</p>;
-  const download = <button type="button" disabled={props.busy}
-    onClick={() => void exportSkeleton(send, lease, state.stamp, fail)}>导出目标骨架</button>;
+  const tools = <>
+    {props.exchange && <NativeSkinDraftExchange key={[lease, state.stamp.scene, state.stamp.serial, ...locked].join(':')}
+      lease={lease} state={state} locked={locked} busy={props.busy} send={send} mutate={props.mutate} fail={fail} />}
+    <button type="button" disabled={props.busy}
+      onClick={() => void exportSkeleton(send, lease, state.stamp, fail)}>导出目标骨架</button>
+    {!!locked.length && <div>
+      <p>已锁定骨骼 {locked.join('、')}</p>
+      <button type="button" disabled={props.busy} onClick={() => setLocked([])}>解除全部锁定</button>
+    </div>}
+  </>;
   if (!vertices?.length) return <section aria-label="原顶点权重">
-    {download}<p>在画面选中一个原始面，再选该面的顶点</p>
+    {tools}<p>在画面选中一个原始面，再选该面的顶点</p>
   </section>;
-  const current = vertex?.slot === slot ? vertex : undefined;
+  const current = snapshot?.stamp === state.stamp && snapshot.vertex.slot === slot ? snapshot.vertex : undefined;
   const from = current?.lanes.find(lane => lane.lane === donor);
   const to = current?.lanes.find(lane => lane.lane === receiver);
   const disabled = props.busy || !current || !from?.weight || !to?.weight || donor === receiver ||
@@ -81,7 +93,7 @@ export function NativeSkinControls(props: {
   }
 
   return <section aria-label="原顶点权重">
-    {download}
+    {tools}
     <label>原顶点 <select value={chosen} onChange={event => setChosen(Number(event.target.value))}>
       {vertices.map((id, index) => <option key={`${id}:${index}`} value={index}>{id}</option>)}
     </select></label>
@@ -89,7 +101,7 @@ export function NativeSkinControls(props: {
       <ul className="native-map-rows">{current.lanes.map(lane => <li key={lane.lane}>
         <span>槽 {lane.lane} · {lane.label ?? '未使用'} · {lane.weight}/255</span>
         {lane.bone !== undefined && <label>
-          <input type="checkbox" checked={locked.includes(lane.bone)}
+          <input type="checkbox" disabled={props.busy} checked={locked.includes(lane.bone)}
             onChange={event => {
               const bone = lane.bone!;
               const next = event.target.checked;

@@ -1,10 +1,12 @@
 //! Verified FLVER UNORM8 draft adapter. Any ambiguity leaves only static geometry.
 use crate::motion_projection::NativeLocalPose;
+use crate::skin_draft::NativeWeightChange;
 use crate::wire::{invalid, rejected};
 use napi::{Result, bindgen_prelude::Buffer};
 use napi_derive::napi;
 use soulforge_scene::{
-    BoneSlot, LocalPose, Mesh, Pose, Rig, SkinDraft, SkinVertex, VertexSpace, WeightChange,
+    BoneSlot, LocalPose, Mesh, Pose, Rig, RigError, SkinDraft, SkinVertex, VertexSpace,
+    WeightChange, WeightOperation, WeightReview,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -49,26 +51,6 @@ pub struct PreviewVertex {
     pub slot: u32,
     pub lanes: Vec<PreviewWeightLane>,
 }
-#[napi(object)]
-pub struct NativeWeightChange {
-    pub vertex: u32,
-    pub lane: u8,
-    pub bone: u32,
-    pub before: u8,
-    pub after: u8,
-}
-impl From<WeightChange> for NativeWeightChange {
-    fn from(value: WeightChange) -> Self {
-        Self {
-            vertex: value.vertex,
-            lane: value.lane,
-            bone: value.bone,
-            before: value.before,
-            after: value.after,
-        }
-    }
-}
-
 pub(crate) struct SkinPreview {
     pub draw: usize,
     mesh: Arc<Mesh>,
@@ -243,30 +225,26 @@ impl SkinPreview {
         })
     }
 
-    pub fn change(
-        &mut self,
-        slot: u32,
-        donor: u32,
-        receiver: u32,
-        units: u32,
-        locked: &[u32],
-    ) -> Result<Arc<Mesh>> {
-        let u8_value = |input| u8::try_from(input).map_err(|_| invalid("UnsupportedWeights"));
+    pub fn edit(&mut self, operation: WeightOperation<'_>) -> Result<Option<Arc<Mesh>>> {
         self.draft
-            .transfer(
-                self.draft.stamp(),
-                &[slot],
-                u8_value(donor)?,
-                u8_value(receiver)?,
-                u8_value(units)?,
-                locked,
-            )
-            .map_err(rejected)?;
-        let next = self.image_mesh_while_current();
-        if next.is_err() {
-            let _ = self.draft.undo(self.draft.stamp());
-        }
-        next
+            .edit_checked(self.draft.stamp(), operation, |draft| {
+                Self::mesh_for(&self.mesh, draft, &self.pose, &mut self.scratch)
+            })
+            .map_err(rejected)
+    }
+
+    pub fn review(&self, changes: &[WeightChange], locked: &[u32]) -> Result<Vec<WeightReview>> {
+        self.draft
+            .review_weights(self.draft.stamp(), changes, locked)
+            .map_err(rejected)
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.draft.can_undo()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.draft.can_redo()
     }
 
     pub fn try_pose(&mut self, bone: u32, angle_degrees: f64) -> Result<Arc<Mesh>> {
@@ -283,16 +261,10 @@ impl SkinPreview {
             local.rotation = merge_quat(local.rotation, axis(angle_degrees.to_radians(), 1));
             self.rig.pose(&[(bone, local)]).map_err(rejected)?
         };
-        let mesh = Self::mesh_for(&self.mesh, &self.draft, &next, &mut self.scratch)?;
+        let mesh =
+            Self::mesh_for(&self.mesh, &self.draft, &next, &mut self.scratch).map_err(rejected)?;
         self.pose = next;
         Ok(mesh)
-    }
-
-    pub fn undo(&mut self) -> Result<Option<Arc<Mesh>>> {
-        if !self.draft.undo(self.draft.stamp()).map_err(rejected)? {
-            return Ok(None);
-        }
-        self.image_mesh_while_current().map(Some)
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -302,20 +274,20 @@ impl SkinPreview {
         self.draft.changes().into_iter().map(Into::into).collect()
     }
 
-    fn image_mesh_while_current(&mut self) -> Result<Arc<Mesh>> {
-        Self::mesh_for(&self.mesh, &self.draft, &self.pose, &mut self.scratch)
-    }
     fn mesh_for(
         mesh: &Mesh,
         draft: &SkinDraft,
         pose: &Pose,
         scratch: &mut Vec<(u32, [f64; 3])>,
-    ) -> Result<Arc<Mesh>> {
-        draft.deform_into(pose, scratch).map_err(rejected)?;
+    ) -> std::result::Result<Arc<Mesh>, RigError> {
+        draft.deform_into(pose, scratch)?;
         let positions = scratch
             .iter()
             .map(|(_, position)| position.map(|x| x as f32))
             .collect();
-        Ok(Arc::new(mesh.with_positions(positions).map_err(rejected)?))
+        Ok(Arc::new(
+            mesh.with_positions(positions)
+                .map_err(|_| RigError::InvalidTransform)?,
+        ))
     }
 }

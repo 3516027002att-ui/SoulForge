@@ -5,6 +5,7 @@
 mod map_draft;
 mod map_residency;
 mod motion_projection;
+mod skin_draft;
 mod skin_preview;
 mod texture_projection;
 mod wire;
@@ -13,12 +14,11 @@ use map_draft::{NativeChange, NativeMapDraft};
 use map_residency::{MapModel, MountedMap, NativeMapResidency};
 use napi::{Result, bindgen_prelude::Buffer};
 use napi_derive::napi;
-use skin_preview::{
-    NativeExportRig, NativeFlverSkin, NativeWeightChange, PreviewVertex, SkinPreview,
-};
+use skin_draft::{NativeSkinDraft, NativeWeightChange, NativeWeightReview};
+use skin_preview::{NativeExportRig, NativeFlverSkin, PreviewVertex, SkinPreview};
 use soulforge_scene::{
     DrawItem, DrawRole, DrawTexturePreview, HitElement, Mesh, ObjectKey, Scene, SceneObject,
-    TextureDraft, Triangle, Viewport, WrapMode,
+    StateStamp, TextureDraft, Triangle, Viewport, WeightOperation, WrapMode,
 };
 use std::sync::Arc;
 use wire::*;
@@ -311,8 +311,14 @@ impl NativeScene {
                 .and_then(|key| self.scene.object(key))
                 .map(Into::into),
             dirty: self.scene.is_dirty() || self.skin.as_ref().is_some_and(SkinPreview::is_dirty),
-            can_undo: self.scene.can_undo(),
-            can_redo: self.scene.can_redo(),
+            can_undo: self
+                .skin
+                .as_ref()
+                .map_or_else(|| self.scene.can_undo(), SkinPreview::can_undo),
+            can_redo: self
+                .skin
+                .as_ref()
+                .map_or_else(|| self.scene.can_redo(), SkinPreview::can_redo),
         }
     }
 
@@ -383,23 +389,20 @@ impl NativeScene {
     #[napi]
     pub fn undo(&mut self, stamp: NativeStamp) -> Result<NativeState> {
         let stamp = stamp.try_into()?;
-        if self.surface_ordinals.is_some() {
-            self.assert_current(stamp)?;
-            if let Some(ref mut skin) = self.skin {
-                if let Some(mesh) = skin.undo()? {
-                    self.draws[skin.draw].mesh = mesh;
-                    self.scene.revise_projection(stamp).map_err(rejected)?;
-                }
-            }
-        } else {
-            self.scene.undo(stamp).map_err(rejected)?;
+        if self.skin.is_some() {
+            return self.edit_skin(stamp, WeightOperation::Undo);
         }
+        self.scene.undo(stamp).map_err(rejected)?;
         Ok(self.state())
     }
 
     #[napi]
     pub fn redo(&mut self, stamp: NativeStamp) -> Result<NativeState> {
-        self.scene.redo(stamp.try_into()?).map_err(rejected)?;
+        let stamp = stamp.try_into()?;
+        if self.skin.is_some() {
+            return self.edit_skin(stamp, WeightOperation::Redo);
+        }
+        self.scene.redo(stamp).map_err(rejected)?;
         Ok(self.state())
     }
 
@@ -413,50 +416,82 @@ impl NativeScene {
     }
 
     #[napi]
-    pub fn skin_vertex(&self, stamp: NativeStamp, slot: u32) -> Result<PreviewVertex> {
+    pub fn skin_vertex(&self, stamp: NativeStamp, slot: f64) -> Result<PreviewVertex> {
         self.assert_current(stamp.try_into()?)?;
-        self.skin
-            .as_ref()
-            .ok_or_else(|| invalid("UnsupportedField"))?
-            .vertex(slot)
+        self.skin_view()?.vertex(exact_u32(slot)?)
     }
 
     #[napi]
     pub fn skin_rig(&self, stamp: NativeStamp) -> Result<NativeExportRig> {
         self.assert_current(stamp.try_into()?)?;
-        self.skin
-            .as_ref()
-            .ok_or_else(|| invalid("UnsupportedField"))?
-            .reference_rig()
+        self.skin_view()?.reference_rig()
     }
 
     #[napi]
     pub fn skin_transfer(
         &mut self,
         stamp: NativeStamp,
-        slot: u32,
-        donor: u32,
-        receiver: u32,
-        units: u32,
-        locked: Vec<u32>,
+        slot: f64,
+        donor: f64,
+        receiver: f64,
+        units: f64,
+        locked: Vec<f64>,
+    ) -> Result<NativeState> {
+        self.edit_skin(
+            stamp.try_into()?,
+            WeightOperation::Transfer {
+                slots: &[exact_u32(slot)?],
+                donor: exact_u8(donor)?,
+                receiver: exact_u8(receiver)?,
+                units: exact_u8(units)?,
+                locked: &locked_bones(locked)?,
+            },
+        )
+    }
+
+    #[napi]
+    pub fn export_skin_draft(&self, stamp: NativeStamp) -> Result<NativeSkinDraft> {
+        self.assert_current(stamp.try_into()?)?;
+        NativeSkinDraft::capture(self)
+    }
+
+    #[napi]
+    pub fn review_skin_draft(
+        &self,
+        stamp: NativeStamp,
+        input: NativeSkinDraft,
+        locked: Vec<f64>,
+    ) -> Result<Vec<NativeWeightReview>> {
+        self.assert_current(stamp.try_into()?)?;
+        let changes = input.bind(self)?;
+        let review = self.skin_view()?.review(&changes, &locked_bones(locked)?)?;
+        Ok(review.into_iter().map(Into::into).collect())
+    }
+
+    #[napi]
+    pub fn apply_skin_draft(
+        &mut self,
+        stamp: NativeStamp,
+        input: NativeSkinDraft,
+        locked: Vec<f64>,
     ) -> Result<NativeState> {
         let stamp = stamp.try_into()?;
         self.assert_current(stamp)?;
-        let skin = self
-            .skin
-            .as_mut()
-            .ok_or_else(|| invalid("UnsupportedField"))?;
-        let mesh = skin.change(slot, donor, receiver, units, &locked)?;
-        self.draws[skin.draw].mesh = mesh;
-        self.scene.revise_projection(stamp).map_err(rejected)?;
-        Ok(self.state())
+        let changes = input.bind(self)?;
+        self.edit_skin(
+            stamp,
+            WeightOperation::Merge {
+                changes: &changes,
+                locked: &locked_bones(locked)?,
+            },
+        )
     }
 
     #[napi]
     pub fn skin_pose(
         &mut self,
         stamp: NativeStamp,
-        bone: u32,
+        bone: f64,
         degrees: f64,
     ) -> Result<NativeState> {
         let stamp = stamp.try_into()?;
@@ -465,7 +500,7 @@ impl NativeScene {
             .skin
             .as_mut()
             .ok_or_else(|| invalid("UnsupportedField"))?;
-        let mesh = skin.try_pose(bone, degrees)?;
+        let mesh = skin.try_pose(exact_u32(bone)?, degrees)?;
         self.draws[skin.draw].mesh = mesh;
         self.scene.revise_projection(stamp).map_err(rejected)?;
         Ok(self.state())
@@ -772,7 +807,51 @@ impl NativeScene {
     }
 }
 
+fn locked_bones(values: Vec<f64>) -> Result<Vec<u32>> {
+    if values.len() > 512 {
+        return Err(invalid("Capacity"));
+    }
+    let mut seen = [false; 512];
+    values
+        .into_iter()
+        .map(|value| {
+            let slot = exact_u32(value)?;
+            let visited = seen
+                .get_mut(slot as usize)
+                .ok_or_else(|| invalid("InvalidBoneSlot"))?;
+            if *visited {
+                return Err(invalid("DuplicateBone"));
+            }
+            *visited = true;
+            Ok(slot)
+        })
+        .collect()
+}
+
 impl NativeScene {
+    fn skin_view(&self) -> Result<&SkinPreview> {
+        self.skin
+            .as_ref()
+            .ok_or_else(|| invalid("UnsupportedField"))
+    }
+
+    fn edit_skin(
+        &mut self,
+        stamp: StateStamp,
+        operation: WeightOperation<'_>,
+    ) -> Result<NativeState> {
+        self.assert_current(stamp)?;
+        let skin = self
+            .skin
+            .as_mut()
+            .ok_or_else(|| invalid("UnsupportedField"))?;
+        if let Some(mesh) = skin.edit(operation)? {
+            self.draws[skin.draw].mesh = mesh;
+            self.scene.revise_projection(stamp).map_err(rejected)?;
+        }
+        Ok(self.state())
+    }
+
     fn assert_current(&self, stamp: soulforge_scene::StateStamp) -> Result<()> {
         if stamp != self.scene.stamp() || stamp.serial == u64::MAX {
             return Err(invalid("StaleState"));

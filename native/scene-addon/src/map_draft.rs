@@ -4,17 +4,9 @@ use crate::NativeScene;
 use crate::wire::*;
 use napi::Result;
 use napi_derive::napi;
-use soulforge_scene::{Change, FrozenMapDraft, MAX_COOPERATIVE_FIELDS, SourceLayer};
+use soulforge_scene::{Change, FrozenMapDraft, MAX_COOPERATIVE_FIELDS};
 
 const KIND: &str = "soulforge-map-draft";
-
-#[napi(object)]
-pub struct NativeDraftSource {
-    pub resource: String,
-    pub layer: String,
-    pub revision: String,
-    pub outer_revision: Option<String>,
-}
 
 #[napi(object)]
 pub struct NativeChange {
@@ -49,29 +41,10 @@ impl From<FrozenMapDraft> for NativeMapDraft {
         Self {
             kind: KIND.into(),
             schema: 1.0,
-            source: NativeDraftSource {
-                resource: source.resource,
-                revision: source.revision,
-                layer: match source.layer {
-                    SourceLayer::Base => "base",
-                    SourceLayer::Overlay => "overlay",
-                    SourceLayer::Project => "project",
-                }
-                .into(),
-                outer_revision: source.outer_revision,
-            },
+            source: NativeDraftSource::from(&source),
             changes: draft.changes.into_iter().map(Into::into).collect(),
         }
     }
-}
-
-// Receiving a JS number as a napi u32 would silently truncate or wrap it.
-fn bits(value: f64) -> Result<u32> {
-    let encoded = value as u32;
-    if f64::from(encoded) != value {
-        return Err(invalid("InvalidValue"));
-    }
-    Ok(encoded)
 }
 
 impl NativeMapDraft {
@@ -87,13 +60,7 @@ impl NativeMapDraft {
         if self.changes.len() > MAX_COOPERATIVE_FIELDS {
             return Err(invalid("Capacity"));
         }
-        let source = NativeSource {
-            mount: host.scene.source().mount.clone(),
-            resource: self.source.resource,
-            revision: self.source.revision,
-            layer: self.source.layer,
-            outer_revision: self.source.outer_revision,
-        };
+        let source = self.source.bind(host.scene.source())?;
         let changes = self
             .changes
             .into_iter()
@@ -101,13 +68,13 @@ impl NativeMapDraft {
                 Ok(Change {
                     key: change.key.try_into()?,
                     field: decode_field(&change.field)?,
-                    before: bits(change.before)?,
-                    after: bits(change.after)?,
+                    before: exact_u32(change.before)?,
+                    after: exact_u32(change.after)?,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(FrozenMapDraft {
-            source: source.try_into()?,
+            source,
             edit,
             changes,
         })

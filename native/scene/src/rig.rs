@@ -19,6 +19,7 @@ pub enum RigError {
     UnsupportedSpace,
     UnsupportedWeights,
     LockedInfluence,
+    Conflict,
     InvalidClip,
     RootUnknown,
     UnverifiedTrack,

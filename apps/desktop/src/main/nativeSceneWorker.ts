@@ -4,7 +4,7 @@ import type {
   NativeSceneInstance, NativeSceneSource, NativeSceneSurface, NativeSceneWorkerCommand, NativeSceneWorkerReply,
   NativeSceneWorkerValue, NativeTextureInstance
 } from './nativeSceneWorkerTypes.js';
-import { decodeNativeMapDraft, NATIVE_MOTION_PROJECT_MAX_BYTES, type NativeMotionFootRequest, type NativeMotionResult,
+import { decodeNativeMapDraft, decodeNativeSkinDraft, NATIVE_MOTION_PROJECT_MAX_BYTES, type NativeMotionFootRequest, type NativeMotionResult,
   type NativeSceneObject } from '@soulforge/shared';
 
 interface NativeMotionInstance { sample(times: number[], foot?: NativeMotionFootRequest): NativeMotionResult }
@@ -116,6 +116,10 @@ function dispatch(command: NativeSceneWorkerCommand): NativeSceneWorkerValue {
     case 'pick': return { kind: 'state', state: scene.pick(command.frame, command.sequence, command.x, command.y) };
     case 'select': return { kind: 'state', state: scene.select(command.stamp, command.key ?? undefined) };
     case 'set': return { kind: 'state', state: scene.set(command.stamp, command.key, command.field, command.value) };
+    case 'skin-draft-export': return { kind: 'skin-draft', draft: decodeNativeSkinDraft(scene.exportSkinDraft(command.stamp)) };
+    case 'skin-draft-review': return { kind: 'skin-draft-review',
+      current: scene.reviewSkinDraft(command.stamp, command.draft, command.locked) };
+    case 'skin-draft-apply': return { kind: 'state', state: scene.applySkinDraft(command.stamp, command.draft, command.locked) };
     case 'skin-vertex': return { kind: 'skin-vertex', vertex: scene.skinVertex(command.stamp, command.slot) };
     case 'skin-rig': return { kind: 'skin-rig', rig: scene.skinRig(command.stamp) };
     case 'skin-transfer': return { kind: 'state', state: scene.skinTransfer(command.stamp, command.slot,

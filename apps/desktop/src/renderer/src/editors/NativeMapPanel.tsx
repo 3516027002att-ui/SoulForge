@@ -22,9 +22,9 @@ const LABELS: Record<string, string> = {
   unavailable: '未安装或无法加载 Rust 预览模块。可返回原视口。',
   invalid: '该输入不符合当前场景或字段范围。',
   busy: '上一项操作尚未完成。',
-  'source-unavailable': '没有可核对的地图来源或完整摆放目录。',
+  'source-unavailable': '没有可核对的场景来源或完整的原始数据。',
   stale: '当前图像或原件已经换版，本次操作没有应用。',
-  'draft-pending': '另一张地图的草稿还在。可回原地图继续，或明确放弃后再开本图。',
+  'draft-pending': '已有场景草稿。可返回原场景继续编辑，或确认放弃后打开新场景。',
   limit: '当前软件预览已达到工作上限。可缩小视野或返回原视口。',
   'unsupported-field': '原件中没有可编辑的这个字段。',
   'worker-failed': 'Rust 预览未接通或运行失败。未修改磁盘文件。',
@@ -119,7 +119,7 @@ export function NativeMapPanel({ invoke, resource, label, exit, mode = 'map' }: 
       if (!reply.ok) { fail(reply.code); return false; }
       if (reply.kind !== 'state') return false;
       setState(reply.state); setDraftText(undefined);
-      setMessage(request.kind === 'map-draft-apply' ? '已合入当前草稿，可一次撤销。原文件未更改。' : '');
+      setMessage(request.kind === 'map-draft-apply' || request.kind === 'skin-draft-apply' ? '已合入当前草稿，可一次撤销。原文件未更改。' : '');
       return true;
     } finally {
       mutating.current = false; setBusy(false);
@@ -246,14 +246,14 @@ export function NativeMapPanel({ invoke, resource, label, exit, mode = 'map' }: 
         <button className="button">打开网格</button>
       </form>}
       {opened && state && (mode === 'map' || state.skinAvailable) && <>
-        <button type="button" className="button" disabled={busy || !(mode === 'map' ? state.canUndo : state.dirty)}
+        <button type="button" className="button" disabled={busy || !state.canUndo}
           onClick={() => { void mutate({ kind: 'undo', lease: opened.lease, stamp: state.stamp }); }}>撤销</button>
-        {mode === 'map' && <button type="button" className="button" disabled={busy || !state.canRedo}
-          onClick={() => { void mutate({ kind: 'redo', lease: opened.lease, stamp: state.stamp }); }}>重做</button>}
+        <button type="button" className="button" disabled={busy || !state.canRedo}
+          onClick={() => { void mutate({ kind: 'redo', lease: opened.lease, stamp: state.stamp }); }}>重做</button>
         <button type="button" className="button" disabled={!state.dirty}
           onClick={() => showDraft(opened.lease)}>查看草稿</button>
-        {mode === 'map' && <button type="button" className="button" aria-expanded={exchange}
-          onClick={() => setExchange(value => !value)}>草稿交换</button>}
+        <button type="button" className="button" aria-expanded={exchange}
+          onClick={() => setExchange(value => !value)}>草稿交换</button>
         {mode === 'map' && <button type="button" className="button" disabled={busy || !state.dirty}
           title="只在本工具的临时副本应用并恢复，不连接游戏"
           onClick={() => void rehearseDraft()}>离线副本预演</button>}
@@ -337,7 +337,7 @@ export function NativeMapPanel({ invoke, resource, label, exit, mode = 'map' }: 
           {state?.pickedSurface && <p>
             {state.pickedSurface.mapIdentity && <>网格 {state.pickedSurface.mapIdentity.mesh} · 原材质槽 {state.pickedSurface.mapIdentity.materialSlot} · </>}面集 {state.pickedSurface.faceSet} · 原索引起点 {state.pickedSurface.primitiveStart}
           </p>}
-          {mode === 'model' && opened && state && <NativeSkinControls lease={opened.lease} state={state}
+          {mode === 'model' && opened && state && <NativeSkinControls key={'skin:' + opened.lease} lease={opened.lease} state={state} exchange={exchange}
             busy={busy} send={send} mutate={mutate} fail={fail} />}
           {mode === 'model' && opened && state && <NativeMaterialPreview key={opened.lease}
             lease={opened.lease} state={state} busy={busy} mutate={mutate} fail={fail} />}
@@ -348,7 +348,7 @@ export function NativeMapPanel({ invoke, resource, label, exit, mode = 'map' }: 
             <button type="button" className="button" onClick={() => setConfirmDiscard(false)}>保留</button>
           </p>}
           {pending && <button type="button" className="button" onClick={() => showDraft(pending.lease)}>查看保留的草稿</button>}
-          {draftText !== undefined && <label>逐字段草稿（原始浮点位型）
+          {draftText !== undefined && <label>{mode === 'model' ? '逐槽权重草稿（原始字节）' : '逐字段草稿（原始浮点位型）'}
             <textarea readOnly aria-label="Rust 场景草稿" value={draftText} rows={12} />
           </label>}
         </div>,

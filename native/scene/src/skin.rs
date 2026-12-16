@@ -5,10 +5,11 @@ use crate::StateStamp;
 use crate::document::next_scene_id;
 use crate::rig::{Pose, Rig, RigError};
 use glam::DVec3;
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
 const MAX_SKIN_VERTICES: usize = 300_000;
+pub const MAX_WEIGHT_CHANGES: usize = 8192;
 const MAX_STROKE: usize = 32_768;
 const MAX_HISTORY_VERTICES: usize = 65_536;
 
@@ -34,6 +35,35 @@ pub struct WeightChange {
     pub after: u8,
 }
 
+#[derive(Clone, Copy)]
+pub enum WeightOperation<'a> {
+    Transfer {
+        slots: &'a [u32],
+        donor: u8,
+        receiver: u8,
+        units: u8,
+        locked: &'a [u32],
+    },
+    Merge {
+        changes: &'a [WeightChange],
+        locked: &'a [u32],
+    },
+    Undo,
+    Redo,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WeightReview {
+    pub current: u8,
+    pub conflict: bool,
+}
+
+type WeightGroup = Vec<(usize, [u8; 4])>;
+struct WeightPlan {
+    review: Vec<WeightReview>,
+    updates: WeightGroup,
+}
+
 struct Vertex {
     slot: u32,
     original_bones: [Option<u32>; 4],
@@ -50,7 +80,9 @@ pub struct SkinDraft {
     index: HashMap<u32, usize>,
     data: Vec<Vertex>,
     changed: BTreeSet<u32>,
-    history: VecDeque<Vec<(usize, [u8; 4])>>,
+    changed_lanes: usize,
+    history: VecDeque<WeightGroup>,
+    redo: Vec<WeightGroup>,
     history_entries: usize,
 }
 
@@ -119,7 +151,9 @@ impl SkinDraft {
             index,
             data,
             changed: BTreeSet::new(),
+            changed_lanes: 0,
             history: VecDeque::new(),
+            redo: Vec::new(),
             history_entries: 0,
         })
     }
@@ -135,8 +169,8 @@ impl SkinDraft {
         self.index.get(&slot).map(|i| self.data[*i].weights)
     }
 
-    /// A stroke transfers encoded units between exactly two distinct, non-zero,
-    /// existing influences. Duplicate display corners of a source vertex count once.
+    /// A stroke transfers encoded units between existing influences. Display
+    /// corners that address the same physical vertex count once.
     pub fn transfer(
         &mut self,
         expected: StateStamp,
@@ -146,9 +180,28 @@ impl SkinDraft {
         units: u8,
         locked: &[u32],
     ) -> Result<(), RigError> {
-        if expected != self.stamp {
-            return Err(RigError::Stale);
-        }
+        self.edit_checked(
+            expected,
+            WeightOperation::Transfer {
+                slots,
+                donor,
+                receiver,
+                units,
+                locked,
+            },
+            |_| Ok(()),
+        )?;
+        Ok(())
+    }
+
+    fn plan_transfer(
+        &self,
+        slots: &[u32],
+        donor: u8,
+        receiver: u8,
+        units: u8,
+        locked: &[u32],
+    ) -> Result<WeightGroup, RigError> {
         if slots.is_empty() || slots.len() > MAX_STROKE || locked.len() > 4096 {
             return Err(RigError::Capacity);
         }
@@ -191,38 +244,187 @@ impl SkinDraft {
                 .ok_or(RigError::UnsupportedWeights)?;
             updates.push((i, next));
         }
-        self.advance()?;
-        while self.history_entries + updates.len() > MAX_HISTORY_VERTICES {
-            let Some(old) = self.history.pop_front() else {
-                break;
-            };
-            self.history_entries -= old.len();
-        }
-        let mut before = Vec::with_capacity(updates.len());
-        for (index, value) in updates {
-            before.push((index, self.data[index].weights));
-            self.set_weights(index, value);
-        }
-        self.history_entries += before.len();
-        self.history.push_back(before);
-        Ok(())
+        Ok(updates)
     }
 
-    pub fn undo(&mut self, expected: StateStamp) -> Result<bool, RigError> {
+    /// A weight vector is one normalized value. An overlapping local edit to
+    /// any lane of that vector requires resolution, even if another lane agrees.
+    fn plan_merge(&self, changes: &[WeightChange], locked: &[u32]) -> Result<WeightPlan, RigError> {
+        if changes.is_empty() || changes.len() > MAX_WEIGHT_CHANGES || locked.len() > 4096 {
+            return Err(RigError::Capacity);
+        }
+        let locked: BTreeSet<u32> = locked.iter().copied().collect();
+        let mut staged = BTreeMap::new();
+        for change in changes {
+            let index = *self
+                .index
+                .get(&change.vertex)
+                .ok_or(RigError::UnsupportedWeights)?;
+            let v = &self.data[index];
+            let lane = usize::from(change.lane);
+            if lane >= 4
+                || change.before == 0
+                || change.after == 0
+                || change.before == change.after
+                || v.original[lane] != change.before
+                || v.original_bones[lane] != Some(change.bone)
+                || v.original_bones
+                    .iter()
+                    .filter(|&&bone| bone == Some(change.bone))
+                    .count()
+                    != 1
+            {
+                return Err(RigError::UnsupportedWeights);
+            }
+            if locked.contains(&change.bone) {
+                return Err(RigError::LockedInfluence);
+            }
+            let weights = staged.entry(index).or_insert(v.original);
+            if weights[lane] != change.before {
+                return Err(RigError::UnsupportedWeights);
+            }
+            weights[lane] = change.after;
+        }
+
+        let mut updates = Vec::new();
+        let mut conflicts = BTreeSet::new();
+        let mut new_lanes = 0;
+        for (index, target) in staged {
+            if target.into_iter().map(u16::from).sum::<u16>() != 255 {
+                return Err(RigError::UnsupportedWeights);
+            }
+            let v = &self.data[index];
+            if v.weights == target {
+                continue;
+            }
+            if v.weights != v.original {
+                conflicts.insert(v.slot);
+            } else {
+                new_lanes += target
+                    .iter()
+                    .zip(v.original)
+                    .filter(|(a, b)| **a != *b)
+                    .count();
+                updates.push((index, target));
+            }
+        }
+        if self.changed_lanes + new_lanes > MAX_WEIGHT_CHANGES {
+            return Err(RigError::Capacity);
+        }
+        let review = changes
+            .iter()
+            .map(|change| WeightReview {
+                current: self.data[self.index[&change.vertex]].weights[usize::from(change.lane)],
+                conflict: conflicts.contains(&change.vertex),
+            })
+            .collect();
+        Ok(WeightPlan { review, updates })
+    }
+
+    pub fn review_weights(
+        &self,
+        expected: StateStamp,
+        changes: &[WeightChange],
+        locked: &[u32],
+    ) -> Result<Vec<WeightReview>, RigError> {
         if expected != self.stamp {
             return Err(RigError::Stale);
         }
-        if self.history.is_empty() {
-            return Ok(false);
+        Ok(self.plan_merge(changes, locked)?.review)
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.history.is_empty()
+    }
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn undo(&mut self, expected: StateStamp) -> Result<bool, RigError> {
+        Ok(self
+            .edit_checked(expected, WeightOperation::Undo, |_| Ok(()))?
+            .is_some())
+    }
+    pub fn redo(&mut self, expected: StateStamp) -> Result<bool, RigError> {
+        Ok(self
+            .edit_checked(expected, WeightOperation::Redo, |_| Ok(()))?
+            .is_some())
+    }
+
+    /// Validate the deformed preview before publishing a stroke or moving a
+    /// history cursor. Rollback touches only the staged vertices.
+    pub fn edit_checked<T>(
+        &mut self,
+        expected: StateStamp,
+        operation: WeightOperation<'_>,
+        project: impl FnOnce(&Self) -> Result<T, RigError>,
+    ) -> Result<Option<T>, RigError> {
+        if expected != self.stamp {
+            return Err(RigError::Stale);
         }
-        self.advance()?;
-        if let Some(history) = self.history.pop_back() {
-            self.history_entries -= history.len();
-            for (index, weights) in history {
-                self.set_weights(index, weights);
+        let mut updates = match operation {
+            WeightOperation::Transfer {
+                slots,
+                donor,
+                receiver,
+                units,
+                locked,
+            } => self.plan_transfer(slots, donor, receiver, units, locked)?,
+            WeightOperation::Merge { changes, locked } => {
+                let plan = self.plan_merge(changes, locked)?;
+                if plan.review.iter().any(|r| r.conflict) {
+                    return Err(RigError::Conflict);
+                }
+                plan.updates
             }
+            WeightOperation::Undo => self.history.back().cloned().unwrap_or_default(),
+            WeightOperation::Redo => self.redo.last().cloned().unwrap_or_default(),
+        };
+        if updates.is_empty() {
+            return Ok(None);
         }
-        Ok(true)
+        let serial = self.stamp.serial.checked_add(1).ok_or(RigError::Capacity)?;
+        self.swap_group(&mut updates);
+        if self.changed_lanes > MAX_WEIGHT_CHANGES {
+            self.swap_group(&mut updates);
+            return Err(RigError::Capacity);
+        }
+        let result = match project(self) {
+            Ok(value) => value,
+            Err(error) => {
+                self.swap_group(&mut updates);
+                return Err(error);
+            }
+        };
+        self.stamp.serial = serial;
+        if matches!(operation, WeightOperation::Undo) {
+            self.history.pop_back();
+            self.history_entries -= updates.len();
+            self.redo.push(updates);
+        } else {
+            if matches!(operation, WeightOperation::Redo) {
+                self.redo.pop();
+            } else {
+                self.redo.clear();
+            }
+            while self.history_entries + updates.len() > MAX_HISTORY_VERTICES {
+                let Some(old) = self.history.pop_front() else {
+                    break;
+                };
+                self.history_entries -= old.len();
+            }
+            self.history_entries += updates.len();
+            self.history.push_back(updates);
+        }
+        Ok(Some(result))
+    }
+
+    fn swap_group(&mut self, group: &mut WeightGroup) {
+        for (index, weights) in group {
+            let prior = self.data[*index].weights;
+            self.set_weights(*index, *weights);
+            *weights = prior;
+        }
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -230,7 +432,7 @@ impl SkinDraft {
     }
 
     pub fn changes(&self) -> Vec<WeightChange> {
-        let mut result = Vec::new();
+        let mut result = Vec::with_capacity(self.changed_lanes);
         for &slot in &self.changed {
             let v = &self.data[self.index[&slot]];
             for k in 0..4 {
@@ -278,12 +480,12 @@ impl SkinDraft {
         Ok(())
     }
 
-    fn advance(&mut self) -> Result<(), RigError> {
-        self.stamp.serial = self.stamp.serial.checked_add(1).ok_or(RigError::Capacity)?;
-        Ok(())
-    }
     fn set_weights(&mut self, index: usize, value: [u8; 4]) {
         let v = &mut self.data[index];
+        for (i, next) in value.into_iter().enumerate() {
+            self.changed_lanes -= usize::from(v.original[i] != v.weights[i]);
+            self.changed_lanes += usize::from(v.original[i] != next);
+        }
         v.weights = value;
         if v.original == value {
             self.changed.remove(&v.slot);

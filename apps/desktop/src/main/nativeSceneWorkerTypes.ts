@@ -3,7 +3,7 @@ import type {
   NativeMapDraft, NativeMapModelStatus, NativeMapSurfaceSource, NativeMotionFootRequest, NativeMotionResult,
   NativeSceneAction, NativeSceneBounds, NativeSceneCamera, NativeSceneChange, NativeSceneField,
   NativeSceneFrameStamp, NativeSceneKey, NativeSceneLayout, NativeSceneObject, NativeSceneRigDefinition,
-  NativeSceneRehearsal, NativeSceneStamp, NativeSceneState, NativeSkinChange, NativeSkinVertex,
+  NativeSceneRehearsal, NativeSceneStamp, NativeSceneState, NativeSkinChange, NativeSkinDraft, NativeSkinVertex, NativeWeightReview,
   NativeTextureBrush, NativeTextureFrame, NativeTextureRequest, NativeTextureSource
 } from '@soulforge/shared';
 
@@ -72,6 +72,8 @@ export type NativeSceneWorkerValue =
   | { kind: 'list'; rows: NativeSceneObject[] }
   | { kind: 'frame'; frame: NativeSceneFrameStamp; rgba: Uint8Array }
   | { kind: 'state'; state: NativeSceneState }
+  | { kind: 'skin-draft'; draft: NativeSkinDraft }
+  | { kind: 'skin-draft-review'; current: NativeWeightReview[] }
   | { kind: 'skin-vertex'; vertex: NativeSkinVertex }
   | { kind: 'skin-rig'; rig: NativeSceneRigDefinition }
   | { kind: 'draft'; changes: NativeSceneChange[]; weights?: NativeSkinChange[] };
@@ -103,6 +105,9 @@ export interface NativeSceneInstance {
   skinTransfer(stamp: NativeSceneStamp, slot: number, donor: number, receiver: number,
     units: number, locked: number[]): NativeSceneState;
   skinPose(stamp: NativeSceneStamp, bone: number, degrees: number): NativeSceneState;
+  exportSkinDraft(stamp: NativeSceneStamp): NativeSkinDraft;
+  reviewSkinDraft(stamp: NativeSceneStamp, draft: NativeSkinDraft, locked: number[]): NativeWeightReview[];
+  applySkinDraft(stamp: NativeSceneStamp, draft: NativeSkinDraft, locked: number[]): NativeSceneState;
   skinDraft(): NativeSkinChange[];
 }
 export interface NativeTextureInstance {

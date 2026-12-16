@@ -131,3 +131,79 @@ test('portable draft review keeps local edits intact, blocks conflicts and requi
     await act(async () => rendered.unmount());
   }
 });
+
+test('model exchange invalidates a review on a lock change and merges the entire vector only after confirmation', async t => {
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: new EventTarget() });
+  t.after(() => {
+    if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);
+    else Reflect.deleteProperty(globalThis, 'window');
+  });
+  const resource = 'file://chr/sample.flver';
+  const revision = '7'.repeat(64);
+  const mesh: NativeSceneObject = { key: { family: 'model', offset: '0' }, label: 'mesh', position: [0,0,0] };
+  const draft = { schema: 1, kind: 'soulforge-skin-draft', source: { resource, revision, layer: 'overlay' },
+    mesh: 0, faceSet: 3, weights: [{ vertex: 0, lane: 0, bone: 10, before: 100, after: 90 },
+      { vertex: 0, lane: 1, bone: 12, before: 155, after: 165 }] };
+  const base: NativeSceneState = {
+    stamp: { scene: '7', serial: '1' }, selected: mesh, dirty: false, canUndo: true, canRedo: true,
+    skinAvailable: true, pickedSurface: { faceSet: 3, frameDraw: 0, primitiveStart: 0, vertices: [0,1,2] },
+  };
+  let conflict = true;
+  const edits: NativeSceneRequest[] = [];
+  const invoke: NativeSceneDispatch = async request => {
+    switch (request.kind) {
+      case 'open-model': return { ok: true, kind: 'opened', lease: 'mesh', revision, state: base, total: 1, omitted: 0 };
+      case 'list': return { ok: true, kind: 'list', rows: [mesh] };
+      case 'skin-vertex': return { ok: true, kind: 'skin-vertex', vertex: { slot: 0, lanes: [
+        { lane: 0, bone: 10, weight: edits.length ? 90 : 100 }, { lane: 1, bone: 12, weight: edits.length ? 165 : 155 },
+      ] } };
+      case 'skin-draft-review':
+        if (request.locked.includes(10)) return { ok: false, code: 'unsupported-field' };
+        return { ok: true, kind: 'skin-draft-review', current: [{ current: 100, conflict }, { current: 155, conflict }] };
+      case 'skin-draft-apply':
+        edits.push(request);
+        return { ok: true, kind: 'state', state: { ...base, dirty: true, canRedo: false,
+          stamp: { scene: '7', serial: '2' } } };
+      case 'park': return { ok: true, kind: 'parked' };
+      default: throw new Error('unexpected ' + request.kind);
+    }
+  };
+  let rendered!: ReactTestRenderer;
+  await act(async () => {
+    rendered = TestRenderer.create(<NativeMapPanel mode="model" resource={resource} label="sample" invoke={invoke} exit={() => {}} />);
+  });
+  try {
+    const button = (name: string) => rendered.root.findAllByType('button').find(b => b.props.children === name)!;
+    const choose = async (file = new File([JSON.stringify(draft)], 'skin.json')) => act(async () => {
+      await rendered.root.findByProps({ 'aria-label': '导入权重草稿' }).props.onChange({ currentTarget: { files: [file] } });
+    });
+    const lock = async (checked: boolean) => act(async () =>
+      rendered.root.findAllByProps({ type: 'checkbox' })[0]!.props.onChange({ target: { checked } }));
+    assert.equal(button('撤销').props.disabled, false);
+    assert.equal(button('重做').props.disabled, false);
+    await act(async () => button('草稿交换').props.onClick());
+    assert.equal(button('导出权重草稿').props.disabled, true);
+    await choose();
+    assert.equal(button('合入当前草稿').props.disabled, true);
+    assert.match(JSON.stringify(rendered.toJSON()), /顶点 0 · 槽 0 · 骨骼 10/);
+    conflict = false;
+    await choose();
+    assert.equal(button('合入当前草稿').props.disabled, false);
+    await lock(true);
+    assert.equal(button('合入当前草稿'), undefined);
+    await choose();
+    assert.equal(button('合入当前草稿'), undefined);
+    await lock(false);
+    await choose();
+    assert.equal(edits.length, 0);
+    await act(async () => button('合入当前草稿').props.onClick());
+    assert.deepEqual(edits, [{ kind: 'skin-draft-apply', lease: 'mesh', stamp: base.stamp, draft, locked: [] }]);
+    assert.equal(button('合入当前草稿'), undefined);
+    assert.equal(button('导出权重草稿').props.disabled, false);
+    assert.equal(button('重做').props.disabled, true);
+    assert.match(JSON.stringify(rendered.toJSON()), /"165"|\b165\b/);
+  } finally {
+    await act(async () => rendered.unmount());
+  }
+});

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { buildNativeTextureSource } from '../apps/desktop/src/main/nativeTextureSource.ts';
 import test from 'node:test';
+import { decodeNativeSceneRequest, decodeNativeSkinDraft } from '../packages/shared/src/native-scene-protocol.ts';
 import { buildNativeModelSurface } from '../apps/desktop/src/main/nativeSceneModelProjection.ts';
 
 function meshInput() {
@@ -42,4 +43,30 @@ test('a TPF paint projection binds the exact native slot, source version and raw
   assert.equal(buildNativeTextureSource('texture', revision, 8, wire), undefined);
   assert.equal(buildNativeTextureSource('texture', '9'.repeat(64), 9, wire), undefined);
   assert.equal(buildNativeTextureSource('texture', revision, 9, { ...wire, ddsBase64: Buffer.alloc(169, 0xbb).toString('base64') }), undefined);
+});
+
+test('skin draft exchange only accepts balanced deltas to unique physical influences', () => {
+  const weights = [{ vertex: 0, lane: 1, bone: 8, before: 120, after: 110 },
+    { vertex: 0, lane: 3, bone: 0, before: 100, after: 110 }];
+  const source = { resource: 'file://chr/sample.flver', layer: 'overlay', revision: '4'.repeat(64) };
+  const draft = { kind: 'soulforge-skin-draft', schema: 1, source, mesh: 7, faceSet: 4, weights };
+  assert.deepEqual(decodeNativeSkinDraft(draft), draft);
+  const request = { lease: 'abc', stamp: { scene: '2', serial: '1' }, draft, locked: [0,1,4,5,6] };
+  for (const kind of ['skin-draft-review', 'skin-draft-apply']) {
+    assert.deepEqual(decodeNativeSceneRequest({ ...request, kind }), { ...request, kind });
+    for (const locked of [null, [0, 0], [512], [-1], [0.5], Array(513).fill(0)]) {
+      assert.throws(() => decodeNativeSceneRequest({ ...request, kind, locked }));
+    }
+  }
+  for (const extra of [
+    { mesh: -1 }, { mesh: 65536 }, { faceSet: 1.5 }, { schema: 2 }, { path: 'other' },
+    { source: { ...source, mount: 'private' } }, { source: { ...source, resource: 'file:///etc/private' } },
+    { weights: [] }, { weights: Array(8193).fill(weights[0]) }, { weights: weights.slice(1) },
+    { weights: [...weights, ...weights] }, { weights: weights.map(x => ({ ...x, bone: 2 })) },
+    { weights: weights.map((x, i) => ({ ...x, vertex: i })) },
+    { weights: weights.map(x => ({ ...x, before: x.before + 50, after: x.after + 50 })) },
+    ...[ { vertex: 100000 }, { vertex: -1 }, { lane: 4 }, { lane: 2.5 }, { bone: 512 }, { bone: 1.5 },
+      { before: 0 }, { after: 0 }, { before: 256 }, { after: 120 }, { slot: 0 } ]
+      .map(x => ({ weights: [{ ...weights[0], ...x }, weights[1]] })),
+  ]) assert.throws(() => decodeNativeSkinDraft({ ...draft, ...extra }));
 });

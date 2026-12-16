@@ -192,3 +192,234 @@ fn stroke_with_locked_or_missing_influence_is_rejected_as_one_operation() {
         Err(RigError::Stale)
     );
 }
+
+fn sample_skin() -> SkinDraft {
+    SkinDraft::new(
+        "skin-A".into(),
+        rig(),
+        vec![
+            vertex(16, VertexSpace::BindModel, [100, 155, 0, 0]),
+            vertex(25, VertexSpace::BindModel, [80, 175, 0, 0]),
+        ],
+    )
+    .unwrap()
+}
+
+fn remote_weights() -> Vec<WeightChange> {
+    let mut source = sample_skin();
+    source
+        .transfer(source.stamp(), &[16, 25], 0, 1, 10, &[])
+        .unwrap();
+    source.changes()
+}
+
+#[test]
+fn imported_weights_validate_all_original_lanes_and_only_undo_new_vertices() {
+    let incoming = remote_weights();
+    let mut skin = sample_skin();
+    skin.transfer(skin.stamp(), &[16], 0, 1, 10, &[]).unwrap();
+    let start = skin.stamp();
+    let review = skin.review_weights(start, &incoming, &[]).unwrap();
+    assert_eq!(
+        review.iter().map(|r| r.current).collect::<Vec<_>>(),
+        [90, 165, 80, 175]
+    );
+    assert!(review.iter().all(|r| !r.conflict));
+    assert_eq!(skin.stamp(), start);
+    let merge = || WeightOperation::Merge {
+        changes: &incoming,
+        locked: &[],
+    };
+    assert_eq!(skin.edit_checked(start, merge(), |_| Ok(1)), Ok(Some(1)));
+    assert_eq!(skin.changes(), incoming);
+    assert_eq!(skin.stamp().serial, start.serial + 1);
+    assert_eq!(
+        skin.edit_checked(start, merge(), |_| Ok(())),
+        Err(RigError::Stale)
+    );
+    assert_eq!(
+        skin.edit_checked(skin.stamp(), merge(), |_| Ok(())),
+        Ok(None)
+    );
+    assert!(skin.undo(skin.stamp()).unwrap());
+    assert_eq!(skin.weights(16), Some([90, 165, 0, 0]));
+    assert_eq!(skin.weights(25), Some([80, 175, 0, 0]));
+    assert!(skin.can_redo());
+    assert!(skin.redo(skin.stamp()).unwrap());
+    assert_eq!(skin.changes(), incoming);
+}
+
+#[test]
+fn invalid_weight_packets_preserve_the_draft_stamp_and_redo_cursor() {
+    let mut skin = sample_skin();
+    skin.transfer(skin.stamp(), &[25], 0, 1, 2, &[]).unwrap();
+    skin.undo(skin.stamp()).unwrap();
+    let start = skin.stamp();
+    let incoming = remote_weights();
+    let last = *incoming.last().unwrap();
+    for invalid in [
+        WeightChange {
+            vertex: 999,
+            ..last
+        },
+        WeightChange { lane: 4, ..last },
+        WeightChange { bone: ROOT, ..last },
+        WeightChange { lane: 2, ..last },
+        WeightChange {
+            before: 174,
+            ..last
+        },
+        WeightChange { after: 0, ..last },
+        WeightChange { after: 184, ..last },
+        WeightChange {
+            after: last.before,
+            ..last
+        },
+        incoming[2],
+    ] {
+        let mut bad = incoming.clone();
+        bad[3] = invalid;
+        assert!(
+            skin.edit_checked(
+                start,
+                WeightOperation::Merge {
+                    changes: &bad,
+                    locked: &[]
+                },
+                |_| Ok(())
+            )
+            .is_err()
+        );
+    }
+    assert_eq!(
+        skin.review_weights(start, &incoming, &[ROOT]).err(),
+        Some(RigError::LockedInfluence)
+    );
+    assert_eq!(skin.stamp(), start);
+    assert!(!skin.is_dirty());
+    assert!(!skin.can_undo());
+    assert!(skin.redo(start).unwrap());
+    let review = skin.review_weights(skin.stamp(), &incoming, &[]).unwrap();
+    assert_eq!(
+        review.iter().map(|r| r.conflict).collect::<Vec<_>>(),
+        [false, false, true, true]
+    );
+    assert_eq!(
+        skin.edit_checked(
+            skin.stamp(),
+            WeightOperation::Merge {
+                changes: &incoming,
+                locked: &[]
+            },
+            |_| Ok(())
+        ),
+        Err(RigError::Conflict)
+    );
+    assert_eq!(skin.weights(16), Some([100, 155, 0, 0]));
+    assert_eq!(skin.weights(25), Some([78, 177, 0, 0]));
+}
+
+#[test]
+fn failed_deformation_does_not_publish_weights_or_advance_either_history_stack() {
+    let mut skin = sample_skin();
+    let incoming = remote_weights();
+    let start = skin.stamp();
+    let fail = |_: &SkinDraft| Err::<(), _>(RigError::InvalidTransform);
+    let merge = || WeightOperation::Merge {
+        changes: &incoming,
+        locked: &[],
+    };
+    assert_eq!(
+        skin.edit_checked(start, merge(), fail),
+        Err(RigError::InvalidTransform)
+    );
+    assert_eq!(skin.stamp(), start);
+    assert!(!skin.can_undo() && !skin.can_redo() && !skin.is_dirty());
+    skin.edit_checked(start, merge(), |_| Ok(())).unwrap();
+    let applied = skin.stamp();
+    assert_eq!(
+        skin.edit_checked(applied, WeightOperation::Undo, fail),
+        Err(RigError::InvalidTransform)
+    );
+    assert_eq!(skin.changes(), incoming);
+    skin.undo(applied).unwrap();
+    assert_eq!(
+        skin.edit_checked(skin.stamp(), WeightOperation::Redo, fail),
+        Err(RigError::InvalidTransform)
+    );
+    assert!(!skin.is_dirty() && skin.can_redo());
+    skin.transfer(skin.stamp(), &[16], 0, 1, 8, &[]).unwrap();
+    assert!(!skin.can_redo());
+    skin.transfer(skin.stamp(), &[16], 1, 0, 8, &[]).unwrap();
+    assert!(!skin.is_dirty() && skin.can_undo());
+}
+
+#[test]
+fn independently_modified_lanes_of_the_same_vertex_still_conflict_as_one_vector() {
+    let rig = Arc::new(
+        Rig::new(
+            "four".into(),
+            (0..4)
+                .map(|id| BoneSlot {
+                    id,
+                    parent: (id != 0).then_some(0),
+                    reference: LocalPose::IDENTITY,
+                })
+                .collect(),
+        )
+        .unwrap(),
+    );
+    let mut skin = SkinDraft::new(
+        "model".into(),
+        rig,
+        vec![SkinVertex {
+            bones: [Some(0), Some(1), Some(2), Some(3)],
+            ..vertex(3, VertexSpace::BindModel, [40, 60, 75, 80])
+        }],
+    )
+    .unwrap();
+    skin.transfer(skin.stamp(), &[3], 2, 3, 10, &[]).unwrap();
+    let incoming = skin.changes();
+    skin.undo(skin.stamp()).unwrap();
+    skin.transfer(skin.stamp(), &[3], 0, 1, 10, &[]).unwrap();
+    let start = skin.stamp();
+    let review = skin.review_weights(start, &incoming, &[]).unwrap();
+    assert_eq!(review[0].current, incoming[0].before);
+    assert_eq!(review[1].current, incoming[1].before);
+    assert!(review.iter().all(|row| row.conflict));
+    let edit = WeightOperation::Merge {
+        changes: &incoming,
+        locked: &[],
+    };
+    assert_eq!(
+        skin.edit_checked(start, edit, |_| Ok(())),
+        Err(RigError::Conflict)
+    );
+    assert_eq!(skin.weights(3), Some([30, 70, 75, 80]));
+    assert_eq!(skin.stamp(), start);
+}
+
+#[test]
+fn transfer_cannot_leave_a_draft_too_large_to_round_trip() {
+    let last = (MAX_WEIGHT_CHANGES / 2) as u32;
+    let mut mesh = SkinDraft::new(
+        "asset-A".into(),
+        rig(),
+        (0..=last)
+            .map(|id| vertex(id, VertexSpace::BindModel, [80, 175, 0, 0]))
+            .collect(),
+    )
+    .unwrap();
+    mesh.transfer(mesh.stamp(), &(0..last).collect::<Vec<_>>(), 0, 1, 1, &[])
+        .unwrap();
+    let stamp = mesh.stamp();
+    assert_eq!(mesh.changes().len(), MAX_WEIGHT_CHANGES);
+    assert_eq!(
+        mesh.transfer(stamp, &[last], 0, 1, 1, &[]),
+        Err(RigError::Capacity)
+    );
+    assert_eq!(mesh.stamp(), stamp);
+    mesh.transfer(stamp, &[0], 1, 0, 1, &[]).unwrap();
+    mesh.transfer(mesh.stamp(), &[last], 0, 1, 1, &[]).unwrap();
+    assert_eq!(mesh.changes().len(), MAX_WEIGHT_CHANGES);
+}

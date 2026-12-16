@@ -66,6 +66,16 @@ export interface NativeMapDraft {
   changes: NativeSceneChange[];
 }
 
+export interface NativeSkinDraft {
+  kind: 'soulforge-skin-draft';
+  schema: 1;
+  source: NativeDraftSource;
+  mesh: number;
+  faceSet: number;
+  weights: NativeSkinChange[];
+}
+export interface NativeWeightReview { current: number; conflict: boolean }
+
 export interface NativeSkinVertex {
   slot: number;
   lanes: Array<{ lane: number; weight: number; bone?: number; label?: string }>;
@@ -201,6 +211,8 @@ export type NativeSceneRequest =
   | { kind: 'map-draft-review' | 'map-draft-apply'; lease: string; stamp: NativeSceneStamp; draft: NativeMapDraft }
   | { kind: 'rehearse-map'; lease: string; stamp: NativeSceneStamp }
   | { kind: 'material-preview'; lease: string; stamp: NativeSceneStamp; input?: NativeMaterialInput }
+  | { kind: 'skin-draft-export'; lease: string; stamp: NativeSceneStamp }
+  | { kind: 'skin-draft-review' | 'skin-draft-apply'; lease: string; stamp: NativeSceneStamp; draft: NativeSkinDraft; locked: number[] }
   | { kind: 'skin-vertex'; lease: string; stamp: NativeSceneStamp; slot: number }
   | { kind: 'skin-rig'; lease: string; stamp: NativeSceneStamp }
   | { kind: 'skin-transfer'; lease: string; stamp: NativeSceneStamp; slot: number; donor: number; receiver: number; units: number; locked: number[] }
@@ -231,6 +243,8 @@ export type NativeSceneReply =
   | { ok: true; kind: 'list'; rows: NativeSceneObject[] }
   | { ok: true; kind: 'frame'; frame: NativeSceneFrameStamp; rgba: Uint8Array }
   | { ok: true; kind: 'state'; state: NativeSceneState }
+  | { ok: true; kind: 'skin-draft'; draft: NativeSkinDraft }
+  | { ok: true; kind: 'skin-draft-review'; current: NativeWeightReview[] }
   | { ok: true; kind: 'skin-vertex'; vertex: NativeSkinVertex }
   | { ok: true; kind: 'skin-rig'; rig: NativeSceneRigDefinition }
   | { ok: true; kind: 'draft'; resource: string; revision: string; changes: NativeSceneChange[]; weights?: NativeSkinChange[] }
@@ -338,6 +352,47 @@ export function decodeNativeMapDraft(value: unknown): NativeMapDraft {
   return { kind: r.kind, schema: r.schema, source, changes };
 }
 
+export function decodeNativeSkinDraft(value: unknown): NativeSkinDraft {
+  const r = only(value, ['kind', 'schema', 'source', 'mesh', 'faceSet', 'weights']);
+  if (r.kind !== 'soulforge-skin-draft' || r.schema !== 1 || !Array.isArray(r.weights) ||
+      !r.weights.length || r.weights.length > 8192) throw new TypeError('native-skin-draft');
+  const source = draftSource(r.source);
+  const mesh = natural(r.mesh, 65_535);
+  const faceSet = natural(r.faceSet, 1_048_576);
+  const groups = new Map<number, { lanes: Set<number>; bones: Set<number>; before: number; after: number }>();
+  const weights: NativeSkinChange[] = [];
+  for (const item of r.weights) {
+    const row = only(item, ['vertex', 'lane', 'bone', 'before', 'after']);
+    const vertex = natural(row.vertex, 99_999);
+    const lane = natural(row.lane, 3);
+    const bone = natural(row.bone, 511);
+    const before = natural(row.before, 254);
+    const after = natural(row.after, 254);
+    const group = groups.get(vertex) ?? { lanes: new Set<number>(), bones: new Set<number>(), before: 0, after: 0 };
+    if (!before || !after || before === after || group.lanes.has(lane) || group.bones.has(bone)) {
+      throw new TypeError('native-skin-delta');
+    }
+    group.lanes.add(lane);
+    group.bones.add(bone);
+    group.before += before;
+    group.after += after;
+    groups.set(vertex, group);
+    weights.push({ vertex, lane, bone, before, after });
+  }
+  // Untouched lanes remain in the original. Rust rechecks the complete vector and the joint bindings.
+  for (const { before, after } of groups.values()) {
+    if (before !== after || before > 255) throw new TypeError('native-skin-balance');
+  }
+  return { kind: r.kind, schema: r.schema, source, mesh, faceSet, weights };
+}
+
+function lockedBones(value: unknown): number[] {
+  if (!Array.isArray(value) || value.length > 512) throw new TypeError('native-skin-lock');
+  const locked = Array.from(value, v => natural(v, 511));
+  if (new Set(locked).size !== locked.length) throw new TypeError('native-skin-lock');
+  return locked;
+}
+
 export function decodeNativeSceneRequest(input: unknown): NativeSceneRequest {
   const r = record(input);
   const kind = r.kind;
@@ -357,6 +412,9 @@ export function decodeNativeSceneRequest(input: unknown): NativeSceneRequest {
   }
   const lease = text(r.lease, 64);
   switch (kind) {
+    case 'skin-draft-export': return { kind, lease, stamp: stamp(r.stamp) };
+    case 'skin-draft-apply': case 'skin-draft-review':
+      return { kind, lease, stamp: stamp(r.stamp), draft: decodeNativeSkinDraft(r.draft), locked: lockedBones(r.locked) };
     case 'map-draft-export': return { kind, lease, stamp: stamp(r.stamp) };
     case 'map-draft-apply': case 'map-draft-review':
       return { kind, lease, stamp: stamp(r.stamp), draft: decodeNativeMapDraft(r.draft) };
@@ -400,13 +458,12 @@ export function decodeNativeSceneRequest(input: unknown): NativeSceneRequest {
     case 'pick': return { kind, lease, frame: frame(r.frame), sequence: id(r.sequence), x: natural(r.x, 2048), y: natural(r.y, 2048) };
     case 'select': return { kind, lease, stamp: stamp(r.stamp), key: r.key === null ? null : key(r.key) };
     case 'undo': case 'redo': case 'skin-rig': case 'rehearse-map': return { kind, lease, stamp: stamp(r.stamp) };
-    case 'skin-vertex': return { kind, lease, stamp: stamp(r.stamp), slot: natural(r.slot, 100_000) };
+    case 'skin-vertex': return { kind, lease, stamp: stamp(r.stamp), slot: natural(r.slot, 99_999) };
     case 'skin-pose': return { kind, lease, stamp: stamp(r.stamp), bone: natural(r.bone, 511), degrees: number(r.degrees) };
     case 'skin-transfer': {
-      if (!Array.isArray(r.locked) || r.locked.length > 4) throw new TypeError('native-skin-lock');
-      return { kind, lease, stamp: stamp(r.stamp), slot: natural(r.slot, 100_000),
+      return { kind, lease, stamp: stamp(r.stamp), slot: natural(r.slot, 99_999),
         donor: natural(r.donor, 3), receiver: natural(r.receiver, 3), units: natural(r.units, 255),
-        locked: r.locked.map(v => natural(v, 511)) };
+        locked: lockedBones(r.locked) };
     }
     case 'set': return { kind, lease, stamp: stamp(r.stamp), key: key(r.key), field: sceneField(r.field), value: number(r.value) };
     default: throw new TypeError('native-scene-command');

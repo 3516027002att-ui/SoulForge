@@ -129,6 +129,42 @@ test('desktop worker retains map drafts, publishes exact surfaces, evaluates mot
     assert.deepEqual(result.state.pickedSurface.mapIdentity, i === 2 ? extra : { ...source, part });
   }
 
+  const root = { family: 'model', offset: '5' };
+  const bones = [0,1].map(index => ({ index, name: 'joint', parentIndex: index - 1,
+    translation: [0,0,0], rotation: [0,0,0], scale: [1,1,1],
+    referenceFkMatrix: [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1] }));
+  const projection = {
+    source: { mount: 'one', resource: 'file://chr/sample.flver', revision: 'c'.repeat(64), layer: 'overlay' },
+    rows: [{ key: root, label: 'mesh', position: [0,0,0] }], omitted: 0,
+    surfaces: [{ ...surface, key: root, skin: { bones,
+      weights: Buffer.from([100,155,0,0, 100,155,0,0, 100,155,0,0]),
+      joints: Buffer.from([0,0,1,0,0,0,0,0, 0,0,1,0,0,0,0,0, 0,0,1,0,0,0,0,0]) } }],
+  };
+  const model = await ask({ kind: 'initialize', projection });
+  const transfer = { kind: 'skin-transfer', slot: 2, donor: 0, receiver: 1, units: 5, locked: [] };
+  const changed = await ask({ ...transfer, stamp: model.state.stamp });
+  const exported = await ask({ kind: 'skin-draft-export', stamp: changed.state.stamp });
+  assert.equal(exported.kind, 'skin-draft');
+  assert.equal(exported.draft.source.mount, undefined);
+  assert.equal(exported.draft.mesh, 5);
+  assert.equal(exported.draft.faceSet, 9);
+  projection.source.mount = 'other';
+  const fresh = await ask({ kind: 'initialize', projection });
+  const review = { kind: 'skin-draft-review', stamp: fresh.state.stamp, locked: [], draft: exported.draft };
+  await assert.rejects(ask({ ...review, locked: [0] }), /LockedInfluence/);
+  assert.deepEqual((await ask(review)).current, [{ current: 100, conflict: false }, { current: 155, conflict: false }]);
+  const merged = await ask({ ...review, kind: 'skin-draft-apply' });
+  assert.deepEqual((await ask({ kind: 'draft' })).weights, exported.draft.weights);
+  await assert.rejects(ask(review), /StaleState/);
+  const revertedSkin = await ask({ kind: 'undo', stamp: merged.state.stamp });
+  assert.equal(revertedSkin.state.dirty, false);
+  const replay = await ask({ kind: 'redo', stamp: revertedSkin.state.stamp });
+  assert.equal(replay.state.dirty, true);
+  const divergent = await ask({ ...transfer, stamp: replay.state.stamp });
+  const conflict = { ...review, stamp: divergent.state.stamp };
+  assert.deepEqual((await ask(conflict)).current, [{ current: 90, conflict: true }, { current: 165, conflict: true }]);
+  await assert.rejects(ask({ ...conflict, kind: 'skin-draft-apply' }), /Conflict/);
+
   const dds = Buffer.alloc(148 + 16 + 4 + 2, 0);
   dds.write('DDS ', 0);
   dds.write('DX10', 84);
