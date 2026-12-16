@@ -1,11 +1,11 @@
 import { createRequire } from 'node:module';
 import { parentPort, workerData } from 'node:worker_threads';
 import type {
-  NativeSceneInstance, NativeSceneSource, NativeSceneWorkerCommand, NativeSceneWorkerReply, NativeSceneWorkerValue
+  NativeSceneInstance, NativeSceneSource, NativeSceneSurface, NativeSceneWorkerCommand, NativeSceneWorkerReply, NativeSceneWorkerValue
 } from './nativeSceneWorkerTypes.js';
 import type { NativeSceneObject } from '@soulforge/shared';
 
-interface Module { NativeScene: new(source: NativeSceneSource, rows: NativeSceneObject[]) => NativeSceneInstance }
+interface Module { NativeScene: new(source: NativeSceneSource, rows: NativeSceneObject[], surfaces?: NativeSceneSurface[]) => NativeSceneInstance }
 const port = parentPort;
 if (!port) throw new Error('SCENE_WORKER_PORT_REQUIRED');
 const binding = createRequire(import.meta.url)((workerData as { addon: string }).addon) as Module;
@@ -20,7 +20,13 @@ function ready(active: NativeSceneInstance): NativeSceneWorkerValue {
 
 function dispatch(command: NativeSceneWorkerCommand): NativeSceneWorkerValue {
   if (command.kind === 'initialize') {
-    scene = new binding.NativeScene(command.projection.source, command.projection.rows);
+    const buffer = (bytes: Uint8Array) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const surfaces = command.projection.surfaces?.map(surface => ({
+      ...surface, positions: buffer(surface.positions), indices: buffer(surface.indices),
+      sourcePrimitives: buffer(surface.sourcePrimitives),
+      ...(surface.skin ? { skin: { ...surface.skin, weights: buffer(surface.skin.weights), joints: buffer(surface.skin.joints) } } : {}),
+    }));
+    scene = new binding.NativeScene(command.projection.source, command.projection.rows, surfaces);
     total = command.projection.rows.length;
     parked = false;
     return ready(scene);
@@ -36,7 +42,7 @@ function dispatch(command: NativeSceneWorkerCommand): NativeSceneWorkerValue {
     parked = true;
     return { kind: 'parked' };
   }
-  if (command.kind === 'draft') return { kind: 'draft', changes: scene.draft() };
+  if (command.kind === 'draft') return { kind: 'draft', changes: scene.draft(), weights: scene.skinDraft() };
   if (parked) throw new Error('SCENE_Closed');
   switch (command.kind) {
     case 'list': return { kind: 'list', rows: scene.list(command.first, command.size) };
@@ -50,6 +56,10 @@ function dispatch(command: NativeSceneWorkerCommand): NativeSceneWorkerValue {
     case 'pick': return { kind: 'state', state: scene.pick(command.frame, command.sequence, command.x, command.y) };
     case 'select': return { kind: 'state', state: scene.select(command.stamp, command.key ?? undefined) };
     case 'set': return { kind: 'state', state: scene.set(command.stamp, command.key, command.field, command.value) };
+    case 'skin-vertex': return { kind: 'skin-vertex', vertex: scene.skinVertex(command.stamp, command.slot) };
+    case 'skin-transfer': return { kind: 'state', state: scene.skinTransfer(command.stamp, command.slot,
+      command.donor, command.receiver, command.units, command.locked) };
+    case 'skin-pose': return { kind: 'state', state: scene.skinPose(command.stamp, command.bone, command.degrees) };
     case 'undo': return { kind: 'state', state: scene.undo(command.stamp) };
     case 'redo': return { kind: 'state', state: scene.redo(command.stamp) };
   }

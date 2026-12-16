@@ -126,6 +126,6 @@ export function NativeSceneCanvas(props: Props): ReactElement {
     event.preventDefault();
   }
 
-  return <canvas ref={canvasRef} className="native-map-canvas" aria-label="Rust 地图摆放预览"
+  return <canvas ref={canvasRef} className="native-map-canvas" aria-label="Rust 场景预览"
     aria-describedby="native-map-controls" tabIndex={0} onKeyDown={key} onClick={click} />;
 }

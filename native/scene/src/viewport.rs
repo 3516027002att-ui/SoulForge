@@ -36,10 +36,48 @@ pub struct Triangle {
 
 pub struct Mesh {
     positions: Box<[[f32; 3]]>,
-    triangles: Box<[Triangle]>,
+    triangles: Arc<[Triangle]>,
 }
 
 impl Mesh {
+    pub fn positions(&self) -> &[[f32; 3]] {
+        &self.positions
+    }
+
+    pub fn with_positions(&self, positions: Vec<[f32; 3]>) -> Result<Self, ViewportError> {
+        if positions.len() != self.positions.len()
+            || !positions.iter().flatten().copied().all(f32::is_finite)
+        {
+            return Err(ViewportError::InvalidGeometry);
+        }
+        Ok(Self {
+            positions: positions.into(),
+            triangles: Arc::clone(&self.triangles),
+        })
+    }
+
+    pub fn source_vertices(&self, primitive: u32) -> Option<[u32; 3]> {
+        // This is a click-only lookup, never a per-pixel or per-frame pass.
+        self.triangles
+            .iter()
+            .find(|tri| tri.source_primitive == primitive)
+            .map(|tri| tri.indices)
+    }
+
+    pub fn bounds(&self) -> ([f64; 3], [f64; 3]) {
+        let first = self.positions[0].map(f64::from);
+        self.positions
+            .iter()
+            .skip(1)
+            .fold((first, first), |(mut min, mut max), point| {
+                for i in 0..3 {
+                    min[i] = min[i].min(f64::from(point[i]));
+                    max[i] = max[i].max(f64::from(point[i]));
+                }
+                (min, max)
+            })
+    }
+
     pub fn new(positions: Vec<[f32; 3]>, triangles: Vec<Triangle>) -> Result<Self, ViewportError> {
         if positions.len() > MAX_VERTICES || triangles.len() > MAX_TRIANGLES {
             return Err(ViewportError::Capacity);
@@ -120,6 +158,7 @@ pub enum HitElement {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Hit {
     pub key: ObjectKey,
+    pub draw: u32,
     pub element: HitElement,
 }
 pub struct Image {
@@ -221,7 +260,7 @@ impl Viewport {
         let mid_x = f64::from(layout.width) * 0.5;
         let mid_y = f64::from(layout.height) * 0.5;
         let mut screen = Vec::new();
-        for draw in draws {
+        for (draw_index, draw) in draws.iter().enumerate() {
             let transform = scene
                 .transform(draw.key)
                 .ok_or(ViewportError::MissingObject)?;
@@ -248,12 +287,13 @@ impl Viewport {
             } else {
                 draw.color
             };
-            for tri in &draw.mesh.triangles {
+            for tri in draw.mesh.triangles.iter() {
                 let vertices = tri.indices.map(|i| screen[i as usize]);
                 let id = hits.len() as u32;
                 if raster.triangle(vertices, [color[0], color[1], color[2], 255], id)? {
                     hits.push(Hit {
                         key: draw.key,
+                        draw: draw_index as u32,
                         element: match draw.role {
                             DrawRole::Surface => HitElement::Surface(tri.source_primitive),
                             DrawRole::PlacementMarker => HitElement::PlacementMarker,

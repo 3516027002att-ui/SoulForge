@@ -191,6 +191,12 @@ impl Scene {
         Ok(true)
     }
 
+    /// Publish a new render projection of the same immutable source, invalidating old picks.
+    pub fn revise_projection(&mut self, expected: StateStamp) -> Result<(), SceneError> {
+        self.validate(expected)?;
+        self.advance()
+    }
+
     pub fn is_dirty(&self) -> bool {
         !self.dirty.is_empty()
     }

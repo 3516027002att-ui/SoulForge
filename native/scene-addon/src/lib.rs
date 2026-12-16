@@ -2,16 +2,22 @@
 //! The host supplies only known format projections. This module has no game
 //! decoder, path access, process integration, or file mutation capability.
 
+mod skin_preview;
 mod wire;
 
 use napi::{Result, bindgen_prelude::Buffer};
 use napi_derive::napi;
-use soulforge_scene::{DrawItem, DrawRole, Mesh, Scene, SceneObject, Triangle, Viewport};
+use skin_preview::{NativeFlverSkin, NativeWeightChange, PreviewVertex, SkinPreview};
+use soulforge_scene::{
+    DrawItem, DrawRole, HitElement, Mesh, ObjectKey, Scene, SceneObject, Triangle, Viewport,
+};
 use std::sync::Arc;
 use wire::*;
 
 #[napi(object)]
 pub struct NativeState {
+    pub picked_surface: Option<NativeSurfaceHit>,
+    pub skin_available: bool,
     pub stamp: NativeStamp,
     pub selected: Option<NativeObject>,
     pub dirty: bool,
@@ -34,17 +40,46 @@ pub struct NativeChange {
     pub after: u32,
 }
 
+#[napi(object)]
+#[derive(Clone)]
+pub struct NativeSurfaceHit {
+    pub face_set: u32,
+    pub primitive_start: u32,
+    pub frame_draw: u32,
+    pub vertices: Vec<u32>,
+}
+
+#[napi(object)]
+pub struct NativeSurface {
+    pub key: NativeKey,
+    pub face_set: u32,
+    pub index_bytes: u32,
+    pub positions: Buffer,
+    pub indices: Buffer,
+    pub source_primitives: Buffer,
+    pub color: Vec<u32>,
+    pub skin: Option<NativeFlverSkin>,
+}
+
 #[napi]
 pub struct NativeScene {
     scene: Scene,
     viewport: Viewport,
-    markers: Vec<DrawItem>,
+    draws: Vec<DrawItem>,
+    surface_ordinals: Option<Vec<u32>>,
+    surface_bounds: Option<([f64; 3], [f64; 3])>,
+    picked_surface: Option<NativeSurfaceHit>,
+    skin: Option<SkinPreview>,
 }
 
 #[napi]
 impl NativeScene {
     #[napi(constructor)]
-    pub fn open(source: NativeSource, objects: Vec<NativeObject>) -> Result<Self> {
+    pub fn open(
+        source: NativeSource,
+        objects: Vec<NativeObject>,
+        surfaces: Option<Vec<NativeSurface>>,
+    ) -> Result<Self> {
         if objects.len() > soulforge_scene::MAX_OBJECTS {
             return Err(invalid("Capacity"));
         }
@@ -53,6 +88,68 @@ impl NativeScene {
             .map(SceneObject::try_from)
             .collect::<Result<Vec<_>>>()?;
         let scene = Scene::open(source.try_into()?, objects).map_err(rejected)?;
+        if let Some(surfaces) = surfaces {
+            if surfaces.len() > 32 {
+                return Err(invalid("Capacity"));
+            }
+            let mut draws = Vec::with_capacity(surfaces.len());
+            let mut ordinals = Vec::with_capacity(surfaces.len());
+            let mut skin = None;
+            let mut bounds: Option<([f64; 3], [f64; 3])> = None;
+            let skin_allowed = surfaces.len() == 1;
+            for (draw, surface) in surfaces.into_iter().enumerate() {
+                let key = ObjectKey::try_from(surface.key)?;
+                if scene.transform(key).is_none() {
+                    return Err(invalid("MissingObject"));
+                }
+                let mesh = Arc::new(decode_surface(
+                    surface.positions,
+                    surface.indices,
+                    surface.source_primitives,
+                    surface.index_bytes,
+                )?);
+                let (min, max) = mesh.bounds();
+                if skin_allowed {
+                    skin = surface.skin.and_then(|input| {
+                        SkinPreview::new(
+                            draw,
+                            scene.source().revision.clone(),
+                            Arc::clone(&mesh),
+                            input,
+                        )
+                        .ok()
+                    });
+                }
+                let color =
+                    <[u32; 3]>::try_from(surface.color).map_err(|_| invalid("InvalidColor"))?;
+                if color.into_iter().any(|v| v > 255) {
+                    return Err(invalid("InvalidColor"));
+                }
+                bounds = Some(match bounds {
+                    None => (min, max),
+                    Some((first, last)) => (
+                        std::array::from_fn(|i| first[i].min(min[i])),
+                        std::array::from_fn(|i| last[i].max(max[i])),
+                    ),
+                });
+                ordinals.push(surface.face_set);
+                draws.push(DrawItem {
+                    key,
+                    mesh,
+                    role: DrawRole::Surface,
+                    color: color.map(|v| v as u8),
+                });
+            }
+            return Ok(Self {
+                scene,
+                viewport: Viewport::default(),
+                draws,
+                surface_ordinals: Some(ordinals),
+                surface_bounds: bounds,
+                picked_surface: None,
+                skin,
+            });
+        }
         let mesh = Arc::new(marker_mesh(marker_size(&scene))?);
         let markers = scene
             .objects()
@@ -70,7 +167,11 @@ impl NativeScene {
         Ok(Self {
             scene,
             viewport: Viewport::default(),
-            markers,
+            draws: markers,
+            surface_ordinals: None,
+            surface_bounds: None,
+            picked_surface: None,
+            skin: None,
         })
     }
 
@@ -82,13 +183,15 @@ impl NativeScene {
     #[napi]
     pub fn state(&self) -> NativeState {
         NativeState {
+            picked_surface: self.picked_surface.clone(),
+            skin_available: self.skin.is_some(),
             stamp: self.scene.stamp().into(),
             selected: self
                 .scene
                 .selection()
                 .and_then(|key| self.scene.object(key))
                 .map(Into::into),
-            dirty: self.scene.is_dirty(),
+            dirty: self.scene.is_dirty() || self.skin.as_ref().is_some_and(SkinPreview::is_dirty),
         }
     }
 
@@ -114,7 +217,12 @@ impl NativeScene {
 
     #[napi]
     pub fn bounds(&self) -> Option<NativeBounds> {
-        position_bounds(&self.scene).map(|(min, max)| NativeBounds {
+        let bounds = if self.surface_ordinals.is_some() {
+            self.surface_bounds
+        } else {
+            position_bounds(&self.scene)
+        };
+        bounds.map(|(min, max)| NativeBounds {
             min: min.into(),
             max: max.into(),
         })
@@ -125,6 +233,7 @@ impl NativeScene {
         self.scene
             .select(stamp.try_into()?, key.map(TryInto::try_into).transpose()?)
             .map_err(rejected)?;
+        self.picked_surface = None;
         Ok(self.state())
     }
 
@@ -136,6 +245,9 @@ impl NativeScene {
         field: String,
         value: f64,
     ) -> Result<NativeState> {
+        if self.surface_ordinals.is_some() {
+            return Err(invalid("UnsupportedField"));
+        }
         self.scene
             .set(
                 stamp.try_into()?,
@@ -149,7 +261,18 @@ impl NativeScene {
 
     #[napi]
     pub fn undo(&mut self, stamp: NativeStamp) -> Result<NativeState> {
-        self.scene.undo(stamp.try_into()?).map_err(rejected)?;
+        let stamp = stamp.try_into()?;
+        if self.surface_ordinals.is_some() {
+            self.assert_current(stamp)?;
+            if let Some(ref mut skin) = self.skin {
+                if let Some(mesh) = skin.undo()? {
+                    self.draws[skin.draw].mesh = mesh;
+                    self.scene.revise_projection(stamp).map_err(rejected)?;
+                }
+            }
+        } else {
+            self.scene.undo(stamp).map_err(rejected)?;
+        }
         Ok(self.state())
     }
 
@@ -174,6 +297,64 @@ impl NativeScene {
     }
 
     #[napi]
+    pub fn skin_vertex(&self, stamp: NativeStamp, slot: u32) -> Result<PreviewVertex> {
+        self.assert_current(stamp.try_into()?)?;
+        self.skin
+            .as_ref()
+            .ok_or_else(|| invalid("UnsupportedField"))?
+            .vertex(slot)
+    }
+
+    #[napi]
+    pub fn skin_transfer(
+        &mut self,
+        stamp: NativeStamp,
+        slot: u32,
+        donor: u32,
+        receiver: u32,
+        units: u32,
+        locked: Vec<u32>,
+    ) -> Result<NativeState> {
+        let stamp = stamp.try_into()?;
+        self.assert_current(stamp)?;
+        let skin = self
+            .skin
+            .as_mut()
+            .ok_or_else(|| invalid("UnsupportedField"))?;
+        let mesh = skin.change(slot, donor, receiver, units, &locked)?;
+        self.draws[skin.draw].mesh = mesh;
+        self.scene.revise_projection(stamp).map_err(rejected)?;
+        Ok(self.state())
+    }
+
+    #[napi]
+    pub fn skin_pose(
+        &mut self,
+        stamp: NativeStamp,
+        bone: u32,
+        degrees: f64,
+    ) -> Result<NativeState> {
+        let stamp = stamp.try_into()?;
+        self.assert_current(stamp)?;
+        let skin = self
+            .skin
+            .as_mut()
+            .ok_or_else(|| invalid("UnsupportedField"))?;
+        let mesh = skin.try_pose(bone, degrees)?;
+        self.draws[skin.draw].mesh = mesh;
+        self.scene.revise_projection(stamp).map_err(rejected)?;
+        Ok(self.state())
+    }
+
+    #[napi]
+    pub fn skin_draft(&self) -> Vec<NativeWeightChange> {
+        self.skin
+            .as_ref()
+            .map(SkinPreview::changes)
+            .unwrap_or_default()
+    }
+
+    #[napi]
     pub fn frame(&mut self, layout: NativeLayout, camera: NativeCamera) -> Result<NativeImage> {
         let output = self
             .viewport
@@ -181,7 +362,7 @@ impl NativeScene {
                 &self.scene,
                 layout.try_into()?,
                 camera.try_into()?,
-                &self.markers,
+                &self.draws,
             )
             .map_err(rejected)?;
         Ok(NativeImage {
@@ -213,8 +394,83 @@ impl NativeScene {
         self.scene
             .select(stamp.scene, hit.map(|hit| hit.key))
             .map_err(rejected)?;
+        self.picked_surface = hit.and_then(|hit| {
+            let HitElement::Surface(primitive_start) = hit.element else {
+                return None;
+            };
+            let face_set = *self.surface_ordinals.as_ref()?.get(hit.draw as usize)?;
+            let vertices = self
+                .draws
+                .get(hit.draw as usize)?
+                .mesh
+                .source_vertices(primitive_start)?;
+            Some(NativeSurfaceHit {
+                primitive_start,
+                face_set,
+                frame_draw: hit.draw,
+                vertices: vertices.into(),
+            })
+        });
         Ok(self.state())
     }
+}
+
+impl NativeScene {
+    fn assert_current(&self, stamp: soulforge_scene::StateStamp) -> Result<()> {
+        if stamp != self.scene.stamp() || stamp.serial == u64::MAX {
+            return Err(invalid("StaleState"));
+        }
+        Ok(())
+    }
+}
+
+fn decode_surface(
+    positions: Buffer,
+    indices: Buffer,
+    source: Buffer,
+    index_bytes: u32,
+) -> Result<Mesh> {
+    let width = match index_bytes {
+        2 => 2,
+        4 => 4,
+        _ => return Err(invalid("InvalidGeometry")),
+    };
+    if positions.is_empty()
+        || positions.len() % 12 != 0
+        || positions.len() > 100_000 * 12
+        || indices.is_empty()
+        || indices.len() % (width * 3) != 0
+        || indices.len() > 300_000 * width
+        || source.len() != indices.len() / (width * 3) * 4
+    {
+        return Err(invalid("InvalidGeometry"));
+    }
+    let coordinate =
+        |row: &[u8], i: usize| f32::from_le_bytes([row[i], row[i + 1], row[i + 2], row[i + 3]]);
+    let positions = positions
+        .chunks_exact(12)
+        .map(|row| [coordinate(row, 0), coordinate(row, 4), coordinate(row, 8)])
+        .collect();
+    let triangles = indices
+        .chunks_exact(width * 3)
+        .zip(source.chunks_exact(4))
+        .map(|(bytes, source)| {
+            let indices = std::array::from_fn(|i| {
+                let at = i * width;
+                if width == 2 {
+                    u32::from(u16::from_le_bytes([bytes[at], bytes[at + 1]]))
+                } else {
+                    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+                }
+            });
+            let source_primitive = u32::from_le_bytes([source[0], source[1], source[2], source[3]]);
+            Triangle {
+                indices,
+                source_primitive,
+            }
+        })
+        .collect();
+    Mesh::new(positions, triangles).map_err(rejected)
 }
 
 fn position_bounds(scene: &Scene) -> Option<([f64; 3], [f64; 3])> {

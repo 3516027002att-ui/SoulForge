@@ -5,6 +5,7 @@ import type {
 } from '@soulforge/shared';
 import { WorkbenchLayout } from '../workbench/WorkbenchLayout.js';
 import { NativeSceneCanvas, type NativeSceneDispatch } from './NativeSceneCanvas.js';
+import { NativeSkinControls } from './NativeSkinControls.js';
 import './NativeMapPanel.css';
 
 type Opened = Extract<NativeSceneReply, { ok: true; kind: 'opened' }>;
@@ -37,8 +38,8 @@ function fit(bounds?: NativeSceneBounds): NativeSceneCamera {
 function fieldText(value: number): string { return Object.is(value, -0) ? '-0' : String(value); }
 const physicalKey = (object: NativeSceneObject) => `${object.key.family}:${object.key.offset}`;
 
-export function NativeMapPanel({ invoke, resource, label, exit }: {
-  invoke: NativeSceneDispatch; resource: string; label: string; exit(): void;
+export function NativeMapPanel({ invoke, resource, label, exit, mode = 'map' }: {
+  invoke: NativeSceneDispatch; resource: string; label: string; exit(): void; mode?: 'map' | 'model';
 }): ReactElement {
   const tail = useRef<Promise<unknown>>(Promise.resolve());
   const send = useCallback((request: NativeSceneRequest): Promise<NativeSceneReply> => {
@@ -54,6 +55,8 @@ export function NativeMapPanel({ invoke, resource, label, exit }: {
   const [busy, setBusy] = useState(false);
   const mutating = useRef(false);
   const [attempt, setAttempt] = useState(0);
+  const [meshName, setMeshName] = useState('0');
+  const [mesh, setMesh] = useState(0);
   const [pending, setPending] = useState<{ resource: string; lease: string }>();
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [rows, setRows] = useState<NativeSceneObject[]>([]);
@@ -67,8 +70,9 @@ export function NativeMapPanel({ invoke, resource, label, exit }: {
     const here = ++generation.current;
     setOpened(undefined); setState(undefined); setPending(undefined); setConfirmDiscard(false);
     setPage(0); setRows([]); setDraftText(undefined); setInput({});
-    setMessage('正在打开 Rust 地图摆放工作台…');
-    void send({ kind: 'open-map', resource }).then(reply => {
+    setMessage('正在打开 Rust 场景…');
+    const intent: NativeSceneRequest = mode === 'model' ? { kind: 'open-model', resource, mesh } : { kind: 'open-map', resource };
+    void send(intent).then(reply => {
       if (generation.current !== here) {
         if (reply.ok && reply.kind === 'opened') void send({ kind: 'park', lease: reply.lease });
         return;
@@ -84,7 +88,7 @@ export function NativeMapPanel({ invoke, resource, label, exit }: {
       leaseRef.current = undefined;
       if (lease) void send({ kind: 'park', lease });
     };
-  }, [attempt, fail, resource, send]);
+  }, [attempt, fail, mesh, mode, resource, send]);
 
   useEffect(() => {
     if (!opened) return;
@@ -134,8 +138,8 @@ export function NativeMapPanel({ invoke, resource, label, exit }: {
       if (here !== generation.current) return;
       if (!reply.ok) { fail(reply.code); return; }
       if (reply.kind === 'draft') {
-        const { resource: original, revision, changes } = reply;
-        setDraftText(JSON.stringify({ resource: original, revision, changes }, null, 2));
+        const { resource: original, revision, changes, weights } = reply;
+        setDraftText(JSON.stringify({ resource: original, revision, changes, ...(weights?.length ? { weights } : {}) }, null, 2));
       }
     });
   }
@@ -161,23 +165,33 @@ export function NativeMapPanel({ invoke, resource, label, exit }: {
   const current = selected();
   const currentId = current ? physicalKey(current) : undefined;
 
-  return <WorkbenchLayout label="Rust 地图摆放工作台" className="native-map-workbench"
+  return <WorkbenchLayout label={mode === 'model' ? 'Rust 网格检查' : 'Rust 地图摆放工作台'} className="native-map-workbench"
     toolbar={<div className="native-map-toolbar">
       <button type="button" className="button" onClick={exit}>返回原视口</button>
       <strong>{label}</strong>
-      <span>软件摆放预览 · 标记代表对象位置 · 仅草稿</span>
-      {opened && state && <>
+      <span>{mode === 'model' ? '原网格预览 · 中性材料 · 支持的权重仅编辑草稿' : '软件摆放预览 · 标记代表对象位置 · 仅草稿'}</span>
+      {mode === 'model' && <form className="native-map-toolbar" onSubmit={event => {
+        event.preventDefault();
+        if (/^(0|[1-9][0-9]*)$/.test(meshName) && Number(meshName) <= 65_535) {
+          if (mesh === Number(meshName)) setAttempt(value => value + 1);
+          else setMesh(Number(meshName));
+        } else fail('invalid');
+      }}>
+        <label>网格槽 <input value={meshName} inputMode="numeric" maxLength={5} onChange={event => setMeshName(event.target.value)} /></label>
+        <button className="button">打开网格</button>
+      </form>}
+      {opened && state && (mode === 'map' || state.skinAvailable) && <>
         <button type="button" className="button" disabled={busy || !state.dirty}
           onClick={() => { void mutate({ kind: 'undo', lease: opened.lease, stamp: state.stamp }); }}>撤销</button>
-        <button type="button" className="button" disabled={busy}
-          onClick={() => { void mutate({ kind: 'redo', lease: opened.lease, stamp: state.stamp }); }}>重做</button>
+        {mode === 'map' && <button type="button" className="button" disabled={busy}
+          onClick={() => { void mutate({ kind: 'redo', lease: opened.lease, stamp: state.stamp }); }}>重做</button>}
         <button type="button" className="button" disabled={!state.dirty}
           onClick={() => showDraft(opened.lease)}>查看草稿</button>
       </>}
     </div>}
     columns={[
       {
-        id: 'native-map-objects', title: '地图对象', hint: opened ? String(opened.total) : '',
+        id: 'native-map-objects', title: mode === 'model' ? '原网格' : '地图对象', hint: opened ? String(opened.total) : '',
         initialWidth: 210, minWidth: 145,
         children: <>
           {opened && <div className="native-map-toolbar">
@@ -190,7 +204,7 @@ export function NativeMapPanel({ invoke, resource, label, exit }: {
               aria-pressed={physicalKey(row) === currentId}
               onClick={() => {
                 if (opened && state) void mutate({ kind: 'select', lease: opened.lease, stamp: state.stamp, key: row.key });
-              }}>{row.label || '未命名'} <small>{row.key.family === 'part' ? '部件' : '区域'} · {row.key.offset}</small></button>
+              }}>{row.label || '未命名'} <small>{row.key.family === 'part' ? '部件' : row.key.family === 'model' ? '网格' : '区域'} · {row.key.offset}</small></button>
           </li>)}</ul>
           {opened && opened.total === 0 && <p>此预览没有可确认位置的对象</p>}
         </>,
@@ -213,10 +227,10 @@ export function NativeMapPanel({ invoke, resource, label, exit }: {
         </div>,
       },
       {
-        id: 'native-map-properties', title: '位置', initialWidth: 254, minWidth: 151,
+        id: 'native-map-properties', title: mode === 'model' ? '原面信息' : '位置', initialWidth: 254, minWidth: 151,
         children: <div className="native-map-properties">
           {!current && <p>在左栏或画面选择对象</p>}
-          {current && <><p>{current.label || '未命名'} · {current.key.offset}</p>
+          {mode === 'map' && current && <><p>{current.label || '未命名'} · {current.key.offset}</p>
             {AXES.map((axis, index) => {
               const field = `position-${axis}` as const;
               const fieldId = `${currentId}:${field}`;
@@ -230,6 +244,13 @@ export function NativeMapPanel({ invoke, resource, label, exit }: {
               </form>;
             })}
           </>}
+
+          {mode === 'model' && current && <p>{current.label}</p>}
+          {mode === 'model' && state?.pickedSurface && <p>
+            面集 {state.pickedSurface.faceSet} · 原索引起点 {state.pickedSurface.primitiveStart}
+          </p>}
+          {mode === 'model' && opened && state && <NativeSkinControls lease={opened.lease} state={state}
+            busy={busy} send={send} mutate={mutate} fail={fail} />}
           {(state?.dirty || pending) && <button type="button" className="button"
             onClick={() => setConfirmDiscard(true)} disabled={busy}>放弃本场景草稿…</button>}
           {confirmDiscard && (opened || pending) && <p className="native-map-toolbar">

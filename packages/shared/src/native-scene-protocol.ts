@@ -20,15 +20,28 @@ export interface NativeSceneFrameStamp {
 export interface NativeSceneCamera {
   center: NativeSceneVector; yawRadians: number; pitchRadians: number; pixelsPerUnit: number;
 }
-export interface NativeSceneState { stamp: NativeSceneStamp; selected?: NativeSceneObject; dirty: boolean }
+export interface NativeSceneState {
+  stamp: NativeSceneStamp;
+  selected?: NativeSceneObject;
+  dirty: boolean;
+  skinAvailable?: boolean;
+  pickedSurface?: { faceSet: number; primitiveStart: number; frameDraw: number; vertices: number[] };
+}
 export interface NativeSceneBounds { min: NativeSceneVector; max: NativeSceneVector }
 export interface NativeSceneChange {
   key: NativeSceneKey; field: NativeSceneField; before: number; after: number;
 }
 
+export interface NativeSkinVertex {
+  slot: number;
+  lanes: Array<{ lane: number; weight: number; bone?: number; label?: string }>;
+}
+export interface NativeSkinChange { vertex: number; lane: number; bone: number; before: number; after: number }
+
 export type NativeSceneRequest =
   | { kind: 'availability' }
   | { kind: 'open-map'; resource: string }
+  | { kind: 'open-model'; resource: string; mesh: number }
   | { kind: 'discard'; lease: string }
   | { kind: 'park'; lease: string }
   | { kind: 'list'; lease: string; first: number; size: number }
@@ -38,9 +51,12 @@ export type NativeSceneRequest =
   | { kind: 'select'; lease: string; stamp: NativeSceneStamp; key: NativeSceneKey | null }
   | { kind: 'set'; lease: string; stamp: NativeSceneStamp; key: NativeSceneKey; field: NativeSceneField; value: number }
   | { kind: 'draft'; lease: string }
+  | { kind: 'skin-vertex'; lease: string; stamp: NativeSceneStamp; slot: number }
+  | { kind: 'skin-transfer'; lease: string; stamp: NativeSceneStamp; slot: number; donor: number; receiver: number; units: number; locked: number[] }
+  | { kind: 'skin-pose'; lease: string; stamp: NativeSceneStamp; bone: number; degrees: number }
   | { kind: 'undo' | 'redo'; lease: string; stamp: NativeSceneStamp };
 
-export type NativeSceneAction = Exclude<NativeSceneRequest, { kind: 'availability' | 'open-map' | 'discard' | 'park' }>;
+export type NativeSceneAction = Exclude<NativeSceneRequest, { kind: 'availability' | 'open-map' | 'open-model' | 'discard' | 'park' }>;
 
 export type NativeSceneFailure =
   | 'unavailable' | 'invalid' | 'busy' | 'source-unavailable' | 'stale'
@@ -54,7 +70,8 @@ export type NativeSceneReply =
   | { ok: true; kind: 'list'; rows: NativeSceneObject[] }
   | { ok: true; kind: 'frame'; frame: NativeSceneFrameStamp; rgba: Uint8Array }
   | { ok: true; kind: 'state'; state: NativeSceneState }
-  | { ok: true; kind: 'draft'; resource: string; revision: string; changes: NativeSceneChange[] };
+  | { ok: true; kind: 'skin-vertex'; vertex: NativeSkinVertex }
+  | { ok: true; kind: 'draft'; resource: string; revision: string; changes: NativeSceneChange[]; weights?: NativeSkinChange[] };
 
 function record(value: unknown): Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('native-scene-record');
@@ -113,6 +130,7 @@ export function decodeNativeSceneRequest(input: unknown): NativeSceneRequest {
   const kind = r.kind;
   if (kind === 'availability') return { kind };
   if (kind === 'open-map') return { kind, resource: text(r.resource, 1024) };
+  if (kind === 'open-model') return { kind, resource: text(r.resource, 1024), mesh: natural(r.mesh, 65_535) };
   const lease = text(r.lease, 64);
   switch (kind) {
     case 'park': case 'discard': case 'draft': return { kind, lease };
@@ -122,6 +140,14 @@ export function decodeNativeSceneRequest(input: unknown): NativeSceneRequest {
     case 'pick': return { kind, lease, frame: frame(r.frame), sequence: id(r.sequence), x: natural(r.x, 2048), y: natural(r.y, 2048) };
     case 'select': return { kind, lease, stamp: stamp(r.stamp), key: r.key === null ? null : key(r.key) };
     case 'undo': case 'redo': return { kind, lease, stamp: stamp(r.stamp) };
+    case 'skin-vertex': return { kind, lease, stamp: stamp(r.stamp), slot: natural(r.slot, 100_000) };
+    case 'skin-pose': return { kind, lease, stamp: stamp(r.stamp), bone: natural(r.bone, 511), degrees: number(r.degrees) };
+    case 'skin-transfer': {
+      if (!Array.isArray(r.locked) || r.locked.length > 4) throw new TypeError('native-skin-lock');
+      return { kind, lease, stamp: stamp(r.stamp), slot: natural(r.slot, 100_000),
+        donor: natural(r.donor, 3), receiver: natural(r.receiver, 3), units: natural(r.units, 255),
+        locked: r.locked.map(v => natural(v, 511)) };
+    }
     case 'set': {
       const field = r.field;
       if (typeof field !== 'string' || !/^(position|rotation|scale)-[xyz]$/.test(field)) throw new TypeError('native-scene-field');

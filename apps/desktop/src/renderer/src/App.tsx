@@ -106,6 +106,7 @@ export function App(): ReactElement {
   const textDocument = useTextDocumentController({ bridge, selectedFile, setStatus, pushToast });
   const { fmgSourceHash, fmgLive, resetTextDocument, applyFmgMutationAndReload } = textDocument;
   const [nativeMapMode, setNativeMapMode] = useState(false);
+  const [nativeMeshMode, setNativeMeshMode] = useState(false);
   const [nativeSceneAvailable, setNativeSceneAvailable] = useState(false);
   const nativeSceneInvoke = bridge?.nativeSceneCommand;
   useEffect(() => {
@@ -457,8 +458,17 @@ export function App(): ReactElement {
               onClearBaseDirectory={() => void clearBaseDirectory()}
             />
           )}
-          <AssetEditorView {...editorProjection} activeDomain={activeDomain} domainLibraries={domainLibraries}
-            selectedFile={selectedFile} document={resourceDocument} />
+          {activeEditor === 'flver' && selectedFile && nativeSceneAvailable && nativeMeshMode && typeof nativeSceneInvoke === 'function'
+            ? <NativeMapPanel invoke={nativeSceneInvoke} mode="model" resource={selectedFile.sourceUri} label={selectedFile.relativePath}
+                exit={() => setNativeMeshMode(false)} />
+            : <>
+              {activeEditor === 'flver' && nativeSceneAvailable && selectedFile && /\.flver$/i.test(selectedFile.relativePath)
+                && <div className="native-map-toolbar">
+                  <button type="button" className="button" onClick={() => setNativeMeshMode(true)}>在 Rust 中检查网格</button>
+                </div>}
+              <AssetEditorView {...editorProjection} activeDomain={activeDomain} domainLibraries={domainLibraries}
+                selectedFile={selectedFile} document={resourceDocument} />
+            </>}
 
           {/* Structured preview / 原生格式检查 / 原始字节视图在 S12 前曾常驻此面板，
               把编辑器挤到滚动区外。S12 拍死：编辑壳不再展示证据投影与 hex 视图，

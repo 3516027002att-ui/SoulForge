@@ -1,7 +1,9 @@
 import { app, type IpcMainInvokeEvent } from 'electron';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { runBridge } from '@soulforge/core';
 import { createNativeSceneService } from '../services/nativeSceneService.js';
 import { buildNativeMapPlacement } from '../nativeSceneMapProjection.js';
+import { buildNativeModelSurface } from '../nativeSceneModelProjection.js';
 import type { RunBridgeCancellationTerminalReceipt, WriteConfirmationPort } from '@soulforge/core';
 import type { Diagnostic } from '@soulforge/shared';
 import type { TrustedIpcHandle } from './registration.js';
@@ -253,6 +255,28 @@ export function registerMapIpcHandlers(deps: MapIpcDeps): void {
       const current = deps.indexedFiles.filter(item => item.sourceUri === resource);
       if (current.length !== 1 || current[0]?.id !== file.id || current[0].absolutePath !== file.absolutePath) return undefined;
       return buildNativeMapPlacement({ mount, resource, layer, response });
+    },
+    loadModel: async (mount, resource, mesh) => {
+      const session = deps.activeSession;
+      const candidates = deps.indexedFiles.filter(file => file.sourceUri === resource && file.game === 'sekiro');
+      const file = candidates.length === 1 ? candidates[0] : undefined;
+      if (!session || !file || mount !== currentMount() || !/\.flver$/i.test(file.relativePath)) return undefined;
+      const layer = session.isOverlayPath(file.absolutePath) ? 'overlay'
+        : session.isBasePath(file.absolutePath) ? 'base' : undefined;
+      if (!layer) return undefined;
+      const roots = await deps.verifiedReadRoots(session, dirname(file.absolutePath));
+      if (roots.diagnostics.length || deps.activeSession !== session || mount !== currentMount()) return undefined;
+      const result = await runBridge<Record<string, unknown>>({
+        command: 'read-flver-mesh', filePath: file.absolutePath, allowedRoots: roots.allowedRoots,
+        timeoutMs: 120_000,
+        commandOptions: { meshIndex: mesh, maxVertices: 100_000, maxIndices: 300_000, nativeSceneProjectionOnly: true },
+      });
+      const current = deps.indexedFiles.filter(item => item.sourceUri === resource);
+      if (deps.activeSession !== session || mount !== currentMount() ||
+          current.length !== 1 || current[0]?.id !== file.id || current[0].absolutePath !== file.absolutePath) return undefined;
+      return buildNativeModelSurface({ mount, resource, layer, mesh, response: {
+        ok: result.parseStatus !== 'failed' && result.parseStatus !== 'unsupported', data: result.data,
+      } });
     },
   });
   deps.handle('scene.nativeCommand', (event, request: unknown) => nativeScene(event.sender, request));

@@ -11,3 +11,11 @@ pub use identity::*;
 
 mod viewport;
 pub use viewport::*;
+
+mod rig;
+mod skin;
+pub use rig::*;
+pub use skin::*;
+
+mod motion;
+pub use motion::*;

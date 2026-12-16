@@ -2886,12 +2886,15 @@ internal sealed class BridgeCommandService
                 if (meshIndex < 0 || meshIndex >= document.Meshes.Count)
                     return BridgeResult<object>.Failed(file, "chr", "FLVER_MESH_INDEX_OUT_OF_RANGE", $"Mesh index {meshIndex} is outside [0,{document.Meshes.Count}).");
                 var sourceMesh = document.Meshes[meshIndex];
+                var projectionOnly = OptionBool("nativeSceneProjectionOnly", false);
+                List<int>? nativePrimitiveStarts = projectionOnly ? new List<int>() : null;
                 var selectedFaceSetIndex = document.GetDisplayFaceSetOrdinal(meshIndex);
                 var selectedFaceSet = document.GetFaceSet(selectedFaceSetIndex);
                 if (sourceMesh.VertexCount == 0 || sourceMesh.FaceSetIndices.Count == 0 || selectedFaceSet?.IndexCount == 0)
                     return BridgeResult<object>.Partial(file, "chr", new[] {
                         new Diagnostic("info", "FLVER_MESH_EMPTY_TOPOLOGY", "Native mesh has no drawable vertices or display triangles; it is not a missing mesh.", BridgeResult<object>.MakeSourceUri(file))
-                    }, new { meshIndex, vertexCount = sourceMesh.VertexCount, indexCount = selectedFaceSet?.IndexCount ?? 0, geometryEmpty = true });
+                    }, new { meshIndex, vertexCount = sourceMesh.VertexCount, indexCount = selectedFaceSet?.IndexCount ?? 0, geometryEmpty = true, sourceHash = projectionOnly ? document.SourceHash : null,
+                        materialIndex = sourceMesh.MaterialIndex });
                 if (selectedFaceSet is null)
                     return BridgeResult<object>.Failed(file, "chr", "FLVER_MESH_TOPOLOGY_DECODE_UNAVAILABLE", "Mesh exists but its display FaceSet references or index encoding are unsupported.");
                 if (sourceMesh.VertexCount > maxVertices)
@@ -2899,7 +2902,7 @@ internal sealed class BridgeCommandService
                 var positions = document.GetMeshPositionsBase64(meshIndex, maxVertices);
                 if (positions == null)
                     return BridgeResult<object>.Failed(file, "chr", "FLVER_MESH_POSITION_DECODE_UNAVAILABLE", "Mesh exists but its complete position layout cannot be decoded within the requested bounds.", new { meshIndex, sourceMesh.VertexCount, document.LayoutWarnings, document.UnparsedGaps });
-                var indices = document.GetMeshIndicesBase64(meshIndex, maxIndices);
+                var indices = document.GetMeshIndicesBase64(meshIndex, maxIndices, nativePrimitiveStarts: nativePrimitiveStarts);
                 if (indices == null)
                 {
                     var descriptor = document.GetMeshGeometryDescriptor(meshIndex);
@@ -2907,10 +2910,51 @@ internal sealed class BridgeCommandService
                     if (descriptor is not null && requiredIndices == 0)
                         return BridgeResult<object>.Partial(file, "chr", new[] {
                             new Diagnostic("info", "FLVER_MESH_EMPTY_TOPOLOGY", "Native display FaceSet contains no nondegenerate triangles.", BridgeResult<object>.MakeSourceUri(file))
-                        }, new { meshIndex, vertexCount = sourceMesh.VertexCount, indexCount = selectedFaceSet.IndexCount, geometryEmpty = true });
+                        }, new { meshIndex, vertexCount = sourceMesh.VertexCount, indexCount = selectedFaceSet.IndexCount, geometryEmpty = true, sourceHash = projectionOnly ? document.SourceHash : null,
+                        materialIndex = sourceMesh.MaterialIndex });
                     return BridgeResult<object>.Failed(file, "chr", requiredIndices > maxIndices ? "FLVER_MESH_INDEX_LIMIT_EXCEEDED" : "FLVER_MESH_INDEX_DECODE_UNAVAILABLE",
                         $"Mesh exists but complete display indices are unavailable (required={requiredIndices}, maximum={maxIndices}).");
                 }
+                if (nativePrimitiveStarts is not null)
+                {
+                    var map = new byte[checked(nativePrimitiveStarts.Count * 4)];
+                    for (var i = 0; i < nativePrimitiveStarts.Count; i++)
+                        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(map.AsSpan(i * 4, 4), checked((uint)nativePrimitiveStarts[i]));
+
+                    object? exactSkin = null;
+                    if (document.ReadExactUnorm8Skin(meshIndex) is { } rawSkin)
+                    {
+                        try
+                        {
+                            exactSkin = new
+                            {
+                                weights = Convert.ToBase64String(rawSkin.Weights),
+                                joints = Convert.ToBase64String(rawSkin.Bones),
+                                bones = BuildFlverSkeleton(document),
+                            };
+                        }
+                        catch (InvalidDataException)
+                        {
+                            // Static positions still have their own independent evidence.
+                        }
+                    }
+                    // A rendered, downsampled texture does not prove original layer paintability.
+                    return BridgeResult<object>.Partial(file, "chr", Array.Empty<Diagnostic>(), new
+                    {
+                        sourceHash = document.SourceHash,
+                        meshIndex,
+                        faceSet = selectedFaceSetIndex,
+                        materialIndex = sourceMesh.MaterialIndex,
+                        sourceMesh.VertexCount,
+                        indexBytes = document.GetMeshIndexSize(meshIndex) / 8,
+                        indexCount = checked(nativePrimitiveStarts.Count * 3),
+                        positionsBase64 = positions,
+                        indicesBase64 = indices,
+                        nativePrimitivesBase64 = Convert.ToBase64String(map),
+                        exactSkin,
+                    });
+                }
+
                 var uvSets = document.GetMeshUVSetsBase64(meshIndex, maxVertices);
                 var uvs = uvSets?.FirstOrDefault();
                 var normals = document.GetMeshNormalsBase64(meshIndex, maxVertices);

@@ -1418,6 +1418,59 @@ internal sealed class FlverNativeDocument
     public string? GetMeshBoneIndicesBase64(int meshIndex, int maxVertices = 10_000)
         => GetMeshSkinning(meshIndex, maxVertices).BoneIndicesBase64;
 
+    /// <summary>Read exact UNORM8 lanes for the bounded Rust weight-draft preview.
+    /// Existing normalized GPU projections are intentionally not used as editable input.</summary>
+    internal (byte[] Weights, byte[] Bones)? ReadExactUnorm8Skin(int meshIndex)
+    {
+        var descriptor = GetMeshGeometryDescriptor(meshIndex);
+        if (descriptor is null || descriptor.SourceVertexCount > 100_000 ||
+            InternalVersion <= 0x2000D || Bones.Count is < 1 or > 512) return null;
+        var mesh = Meshes[meshIndex];
+        var plan = descriptor.DataPlan;
+        if (mesh.Dynamic != 1 || plan.DiagnosticSourceInvalid || plan.Positions.Count != 1 ||
+            plan.Weights is not { Type: TypeByte4C } weight ||
+            plan.BoneIndices is not { Type: TypeByte4B or TypeByte4E or TypeShortBoneIndices } joint)
+            return null;
+
+        var weightsCount = 0;
+        var indicesCount = 0;
+        foreach (var bufferIndex in mesh.VertexBufferIndices)
+        {
+            var buffer = _vertexBuffers[bufferIndex];
+            foreach (var member in _bufferLayouts[buffer.LayoutIndex].Members)
+            {
+                if (member.Semantic == SemBoneWeights) weightsCount++;
+                if (member.Semantic == SemBoneIndices) indicesCount++;
+            }
+        }
+        if (weightsCount != 1 || indicesCount != 1 ||
+            weight.Count != descriptor.SourceVertexCount || joint.Count != descriptor.SourceVertexCount) return null;
+
+        var width = joint.Type == TypeShortBoneIndices ? 8 : 4;
+        var weights = new byte[checked(descriptor.SourceVertexCount * 4)];
+        var bones = new byte[checked(descriptor.SourceVertexCount * 8)];
+        Span<int> decoded = stackalloc int[4];
+        for (var i = 0; i < descriptor.SourceVertexCount; i++)
+        {
+            var w = (long)weight.DataBase + (long)i * weight.Stride + weight.Offset;
+            var j = (long)joint.DataBase + (long)i * joint.Stride + joint.Offset;
+            if (w < weight.DataBase || w > weight.DataEnd - 4 || j < joint.DataBase || j > joint.DataEnd - width ||
+                !TryReadBoneIndices(joint, i, decoded))
+                return null;
+            var sum = 0;
+            for (var lane = 0; lane < 4; lane++)
+            {
+                var amount = _source[checked((int)w + lane)];
+                sum += amount;
+                if (amount > 0 && (decoded[lane] < 0 || decoded[lane] >= Bones.Count)) return null;
+                weights[i * 4 + lane] = amount;
+                BinaryPrimitives.WriteUInt16LittleEndian(bones.AsSpan(i * 8 + lane * 2, 2), checked((ushort)decoded[lane]));
+            }
+            if (sum != 255) return null;
+        }
+        return (weights, bones);
+    }
+
     private bool TryReadBoneWeights(VertexMemberAccess access, int vertexIndex, Span<float> output)
     {
         var offset = access.DataBase + (long)vertexIndex * access.Stride + access.Offset;
@@ -1698,7 +1751,7 @@ internal sealed class FlverNativeDocument
     /// 优先 reference order 中第一个 Flags==0；不存在时只评估第一项，且其必须是当前 parser
     /// 可完整解码的非 EdgeCompressed 面集，否则 fail closed。CullBackfaces 保留在 record。
     /// </summary>
-    public string? GetMeshIndicesBase64(int meshIndex, int maxIndices = 30_000, bool allowTruncation = false)
+    public string? GetMeshIndicesBase64(int meshIndex, int maxIndices = 30_000, bool allowTruncation = false, List<int>? nativePrimitiveStarts = null)
     {
         var descriptor = GetMeshGeometryDescriptor(meshIndex);
         if (descriptor is null || maxIndices < 3) return null;
@@ -1714,6 +1767,7 @@ internal sealed class FlverNativeDocument
             triangleList.Add(triangle.A);
             triangleList.Add(triangle.B);
             triangleList.Add(triangle.C);
+            nativePrimitiveStarts?.Add(triangle.SourceIndexStart);
         }
         if (triangleList.Count == 0) return null;
 

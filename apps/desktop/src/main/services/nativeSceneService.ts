@@ -64,6 +64,7 @@ interface Slot {
   worker: SceneWorker;
   mount: string;
   resource: string;
+  viewKey: string;
   revision: string;
   omitted: number;
   lease: string;
@@ -81,6 +82,7 @@ interface NativeSceneServiceOptions {
   workerFile: string;
   currentMount(): string | undefined;
   loadMap(mount: string, resource: string): Promise<NativeSceneProjection | undefined>;
+  loadModel(mount: string, resource: string, mesh: number): Promise<NativeSceneProjection | undefined>;
 }
 const reject = (code: NativeSceneFailure): NativeSceneReply => ({ ok: false, code });
 
@@ -110,14 +112,15 @@ export function createNativeSceneService(options: NativeSceneServiceOptions) {
     };
   }
 
-  async function open(entry: OwnerEntry, resource: string): Promise<NativeSceneReply> {
+  async function open(entry: OwnerEntry, resource: string, mesh?: number): Promise<NativeSceneReply> {
     if (!available()) return reject('unavailable');
     if (entry.opening) return reject('busy');
     const mount = options.currentMount();
     if (!mount) return reject('source-unavailable');
     const existing = entry.slot;
+    const viewKey = JSON.stringify([resource, mesh ?? null]);
     if (existing?.worker.busy) return reject('busy');
-    if (existing && (existing.resource !== resource || existing.mount !== mount) && existing.dirty) {
+    if (existing && (existing.viewKey !== viewKey || existing.mount !== mount) && existing.dirty) {
       return { ok: false, code: 'draft-pending', pending: { resource: existing.resource, lease: existing.lease } };
     }
     entry.opening = true;
@@ -125,13 +128,14 @@ export function createNativeSceneService(options: NativeSceneServiceOptions) {
     try {
       // Preserve an active draft as the original version, including when the user
       // returns via a new React tab. A clean open recaptures the underlying file.
-      if (existing && existing.resource === resource && existing.mount === mount && existing.dirty) {
+      if (existing && existing.viewKey === viewKey && existing.mount === mount && existing.dirty) {
         const response = await existing.worker.send({ kind: 'rebind' });
         if (entry.destroyed || mount !== options.currentMount()) return reject('stale');
         existing.lease = randomUUID();
         return opened(existing, response);
       }
-      const projection = await options.loadMap(mount, resource);
+      const projection = mesh === undefined
+        ? await options.loadMap(mount, resource) : await options.loadModel(mount, resource, mesh);
       if (entry.destroyed || mount !== options.currentMount()) return reject('stale');
       if (!projection || projection.source.mount !== mount || projection.source.resource !== resource) {
         return reject('source-unavailable');
@@ -141,7 +145,7 @@ export function createNativeSceneService(options: NativeSceneServiceOptions) {
       if (entry.destroyed || mount !== options.currentMount()) return reject('stale');
       if (response.kind !== 'ready') return reject('worker-failed');
       const slot = {
-        worker: candidate, mount, resource, revision: projection.source.revision,
+        worker: candidate, mount, resource, viewKey, revision: projection.source.revision,
         omitted: projection.omitted, lease: randomUUID(), dirty: false,
       };
       existing?.worker.close();
@@ -162,6 +166,7 @@ export function createNativeSceneService(options: NativeSceneServiceOptions) {
     const entry = ownerEntry(owner);
     try {
       if (request.kind === 'open-map') return await open(entry, request.resource);
+      if (request.kind === 'open-model') return await open(entry, request.resource, request.mesh);
       if (entry.opening) return reject('busy');
       const slot = entry.slot;
       if (!slot || request.lease !== slot.lease) return reject('stale');
@@ -188,7 +193,8 @@ export function createNativeSceneService(options: NativeSceneServiceOptions) {
           return reject('stale');
         case 'SCENE_Capacity': return reject('limit');
         case 'SCENE_Busy': return reject('busy');
-        case 'SCENE_UnsupportedField': return reject('unsupported-field');
+        case 'SCENE_UnsupportedField': case 'SCENE_UnsupportedWeights': case 'SCENE_LockedInfluence':
+          return reject('unsupported-field');
         case 'SCENE_InvalidNumber': case 'SCENE_InvalidIdentity': case 'SCENE_InvalidLayout':
         case 'SCENE_InvalidCamera': case 'SCENE_InvalidPage':
           return reject('invalid');

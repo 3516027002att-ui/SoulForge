@@ -105,6 +105,7 @@ fn a_ray_through_the_drawn_doorway_hits_the_actual_rear_surface() {
     assert!(matches!(left.element, HitElement::Surface(10 | 11)));
     let right = v.hit(&s, frame.stamp, 3, 52, 30).unwrap().unwrap();
     assert_eq!(right.key, A);
+    assert_ne!(left.draw, right.draw);
     assert!(matches!(right.element, HitElement::Surface(20 | 21)));
 }
 
@@ -133,6 +134,7 @@ fn a_rendered_but_unpresented_frame_has_no_pick_authority() {
         v.hit(&s, first.stamp, 1, 40, 30).unwrap(),
         Some(Hit {
             key: B,
+            draw: 0,
             element: HitElement::PlacementMarker,
         })
     );

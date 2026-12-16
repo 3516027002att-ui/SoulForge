@@ -52,3 +52,47 @@ test('independent opened scenes and viewports cannot share stale pick or edit to
   const second = make();
   assert.throws(() => second.set(first.state().stamp, RIGHT, 'position-x', 1), /StaleState/);
 });
+
+test('FLVER original triangle and UNORM8 weight lanes stay tied to the same native scene', () => {
+  const positions = Buffer.alloc(36);
+  [-1, -1, 0, 1, -1, 0, 0, 1, 0].forEach((value, i) => positions.writeFloatLE(value, i * 4));
+  const indices = Buffer.from([0, 0, 1, 0, 2, 0]);
+  const sourcePrimitives = Buffer.from([6, 0, 0, 0]);
+  const weights = Buffer.from([100, 155, 0, 0, 100, 155, 0, 0, 100, 155, 0, 0]);
+  const joints = Buffer.from([0,0,1,0,0,0,0,0, 0,0,1,0,0,0,0,0, 0,0,1,0,0,0,0,0]);
+  const fk = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
+  const bones = [0,1].map(index => ({
+    index, name: index ? 'moved' : 'root', parentIndex: index - 1,
+    translation: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1], referenceFkMatrix: fk.slice(),
+  }));
+  const key = { family: 'model', offset: '2' };
+  const mesh = { key, faceSet: 7, indexBytes: 2, color: [70,120,220], positions, indices, sourcePrimitives,
+    skin: { weights, joints, bones } };
+  const row = { key, label: 'same native mesh', position: [0,0,0] };
+  const scene = new NativeScene(SOURCE, [row], [mesh]);
+  assert.equal(scene.state().skinAvailable, true);
+  const layout = { epoch: '1', width: 80, height: 60 };
+  const camera = { center: [0,0,0], yawRadians: 0, pitchRadians: 0, pixelsPerUnit: 20 };
+  const frame = scene.frame(layout, camera);
+  scene.present(frame.stamp);
+  const state = scene.pick(frame.stamp, '1', 40, 30);
+  assert.deepEqual(state.pickedSurface, { faceSet: 7, frameDraw: 0, primitiveStart: 6, vertices: [0,1,2] });
+  assert.deepEqual(scene.skinVertex(state.stamp, 0).lanes.map(x => x.weight), [100,155,0,0]);
+  const posed = scene.skinPose(state.stamp, 1, 60);
+  assert.equal(posed.dirty, false);
+  assert.notDeepEqual(scene.frame(layout, camera).rgba, frame.rgba);
+  assert.throws(() => scene.skinTransfer(posed.stamp, 0, 0, 1, 10, [0]), /LockedInfluence/);
+  const edited = scene.skinTransfer(posed.stamp, 0, 0, 1, 10, []);
+  assert.equal(edited.dirty, true);
+  assert.deepEqual(scene.skinVertex(edited.stamp, 0).lanes.map(x => x.weight), [90,165,0,0]);
+  assert.deepEqual(scene.skinDraft(), [
+    { vertex: 0, lane: 0, bone: 0, before: 100, after: 90 },
+    { vertex: 0, lane: 1, bone: 1, before: 155, after: 165 },
+  ]);
+  assert.equal(scene.undo(edited.stamp).dirty, false);
+  assert.equal(weights[0], 100);
+  bones[1].referenceFkMatrix[12] = 123;
+  const incompatible = new NativeScene(SOURCE, [row], [mesh]);
+  assert.equal(incompatible.state().skinAvailable, false);
+  assert.equal(incompatible.frame(layout, camera).rgba.byteLength, 80 * 60 * 4);
+});

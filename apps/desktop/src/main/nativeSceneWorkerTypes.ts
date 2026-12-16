@@ -1,16 +1,41 @@
 import type {
   NativeSceneAction, NativeSceneBounds, NativeSceneCamera, NativeSceneChange, NativeSceneField,
-  NativeSceneFrameStamp, NativeSceneKey, NativeSceneLayout, NativeSceneObject, NativeSceneStamp, NativeSceneState
+  NativeSceneFrameStamp, NativeSceneKey, NativeSceneLayout, NativeSceneObject, NativeSceneStamp, NativeSceneState, NativeSkinChange, NativeSkinVertex
 } from '@soulforge/shared';
 
 /** Trusted main -> worker only. The public schema never has a file/module path. */
 export interface NativeSceneSource {
   mount: string; resource: string; layer: 'project' | 'overlay' | 'base'; revision: string; outerRevision?: string;
 }
+export interface NativeFlverBone {
+  index: number;
+  name: string;
+  parentIndex: number;
+  translation: [number, number, number];
+  rotation: [number, number, number];
+  scale: [number, number, number];
+  referenceFkMatrix: number[];
+}
+export interface NativeFlverSkin {
+  weights: Uint8Array;
+  joints: Uint8Array;
+  bones: NativeFlverBone[];
+}
+export interface NativeSceneSurface {
+  key: NativeSceneKey;
+  faceSet: number;
+  indexBytes: 2 | 4;
+  positions: Uint8Array;
+  indices: Uint8Array;
+  sourcePrimitives: Uint8Array;
+  color: [number, number, number];
+  skin?: NativeFlverSkin;
+}
 export interface NativeSceneProjection {
   source: NativeSceneSource;
   rows: NativeSceneObject[];
   omitted: number;
+  surfaces?: NativeSceneSurface[];
 }
 export type NativeSceneWorkerCommand =
   | { kind: 'initialize'; projection: NativeSceneProjection }
@@ -22,7 +47,8 @@ export type NativeSceneWorkerValue =
   | { kind: 'list'; rows: NativeSceneObject[] }
   | { kind: 'frame'; frame: NativeSceneFrameStamp; rgba: Uint8Array }
   | { kind: 'state'; state: NativeSceneState }
-  | { kind: 'draft'; changes: NativeSceneChange[] };
+  | { kind: 'skin-vertex'; vertex: NativeSkinVertex }
+  | { kind: 'draft'; changes: NativeSceneChange[]; weights?: NativeSkinChange[] };
 export type NativeSceneWorkerReply =
   | { id: number; ok: true; value: NativeSceneWorkerValue }
   | { id: number; ok: false; error: string };
@@ -39,4 +65,9 @@ export interface NativeSceneInstance {
   undo(stamp: NativeSceneStamp): NativeSceneState;
   redo(stamp: NativeSceneStamp): NativeSceneState;
   draft(): NativeSceneChange[];
+  skinVertex(stamp: NativeSceneStamp, slot: number): NativeSkinVertex;
+  skinTransfer(stamp: NativeSceneStamp, slot: number, donor: number, receiver: number,
+    units: number, locked: number[]): NativeSceneState;
+  skinPose(stamp: NativeSceneStamp, bone: number, degrees: number): NativeSceneState;
+  skinDraft(): NativeSkinChange[];
 }
