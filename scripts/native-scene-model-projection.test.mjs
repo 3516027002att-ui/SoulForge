@@ -45,6 +45,28 @@ test('a TPF paint projection binds the exact native slot, source version and raw
   assert.equal(buildNativeTextureSource('texture', revision, 9, { ...wire, ddsBase64: Buffer.alloc(169, 0xbb).toString('base64') }), undefined);
 });
 
+test('skin motion requests bind the scene stamp, finite time, project size and explicit root choice', () => {
+  const stamp = { scene: '3', serial: '1' };
+  const base = { lease: 'test', stamp };
+  const open = { ...base, kind: 'skin-motion-open', project: '{"schema":1}' };
+  const seek = { ...base, kind: 'skin-motion-seek', time: .5, placeRoot: false };
+  const close = { ...base, kind: 'skin-motion-close' };
+  for (const request of [open, seek, close]) {
+    assert.deepEqual(decodeNativeSceneRequest(request), request);
+    assert.throws(() => decodeNativeSceneRequest({ ...request, stamp: undefined }));
+    assert.throws(() => decodeNativeSceneRequest({ ...request, lease: '' }));
+  }
+  for (const project of [undefined, '', ' '.repeat(4 * 1024 * 1024 + 1), { schema: 1 }]) {
+    assert.throws(() => decodeNativeSceneRequest({ ...open, project }));
+  }
+  for (const time of [NaN, -1, Infinity, 36000.1, '0']) {
+    assert.throws(() => decodeNativeSceneRequest({ ...seek, time }));
+  }
+  for (const placeRoot of [0, 'false', null, undefined]) {
+    assert.throws(() => decodeNativeSceneRequest({ ...seek, placeRoot }));
+  }
+});
+
 test('skin draft exchange only accepts balanced deltas to unique physical influences', () => {
   const weights = [{ vertex: 0, lane: 1, bone: 8, before: 120, after: 110 },
     { vertex: 0, lane: 3, bone: 0, before: 100, after: 110 }];

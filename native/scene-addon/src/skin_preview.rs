@@ -1,11 +1,13 @@
 //! Verified FLVER UNORM8 draft adapter. Any ambiguity leaves only static geometry.
-use crate::motion_projection::NativeLocalPose;
+use crate::motion_projection::{
+    NativeLocalPose, NativeMotion, NativeMotionProject, NativeSkinMotion,
+};
 use crate::skin_draft::NativeWeightChange;
 use crate::wire::{invalid, rejected};
 use napi::{Result, bindgen_prelude::Buffer};
 use napi_derive::napi;
 use soulforge_scene::{
-    BoneSlot, LocalPose, Mesh, Pose, Rig, RigError, SkinDraft, SkinVertex, VertexSpace,
+    BoneSlot, LocalPose, Mesh, Pose, Rig, RootSample, SkinDraft, SkinVertex, VertexSpace,
     WeightChange, WeightOperation, WeightReview,
 };
 use std::collections::HashMap;
@@ -51,15 +53,18 @@ pub struct PreviewVertex {
     pub slot: u32,
     pub lanes: Vec<PreviewWeightLane>,
 }
+pub(crate) type SkinBounds = ([f64; 3], [f64; 3]);
+
 pub(crate) struct SkinPreview {
     pub draw: usize,
-    mesh: Arc<Mesh>,
+    reference: Arc<Mesh>,
+    reference_bounds: SkinBounds,
     rig: Arc<Rig>,
-    pose: Pose,
+    pose: Option<(Pose, [f64; 3])>,
+    motion: Option<(NativeMotion, NativeSkinMotion)>,
     draft: SkinDraft,
-    ids_by_vertex: Vec<[Option<u32>; 4]>,
     labels: HashMap<u32, String>,
-    scratch: Vec<(u32, [f64; 3])>,
+    staging: Vec<[f32; 3]>,
 }
 
 fn triplet(input: Vec<f64>) -> Result<[f64; 3]> {
@@ -87,6 +92,7 @@ impl SkinPreview {
         draw: usize,
         revision: String,
         mesh: Arc<Mesh>,
+        reference_bounds: SkinBounds,
         input: NativeFlverSkin,
     ) -> Result<Self> {
         let len = mesh.positions().len();
@@ -124,7 +130,7 @@ impl SkinPreview {
             reference.push((bone.index, bone.reference_fk_matrix));
         }
 
-        let rig = Arc::new(Rig::new(revision.clone(), slots).map_err(rejected)?);
+        let rig = Arc::new(Rig::new(format!("flver-rig:{revision}"), slots).map_err(rejected)?);
         let pose = rig.reference_pose();
         for (id, matrix) in reference {
             for p in [
@@ -148,7 +154,6 @@ impl SkinPreview {
         }
 
         let mut vertices = Vec::with_capacity(len);
-        let mut ids_by_vertex = Vec::with_capacity(len);
         for (i, (pos, weights)) in mesh
             .positions()
             .iter()
@@ -161,7 +166,6 @@ impl SkinPreview {
                     u32::from(u16::from_le_bytes([input.joints[at], input.joints[at + 1]]))
                 })
             });
-            ids_by_vertex.push(bone_ids);
             vertices.push(SkinVertex {
                 slot: i as u32,
                 bones: bone_ids,
@@ -173,13 +177,14 @@ impl SkinPreview {
         let draft = SkinDraft::new(revision, Arc::clone(&rig), vertices).map_err(rejected)?;
         Ok(Self {
             draw,
-            mesh,
+            reference: mesh,
+            reference_bounds,
             rig,
-            pose,
+            pose: None,
+            motion: None,
             draft,
-            ids_by_vertex,
             labels,
-            scratch: Vec::new(),
+            staging: Vec::new(),
         })
     }
 
@@ -188,7 +193,10 @@ impl SkinPreview {
             .draft
             .weights(slot)
             .ok_or_else(|| invalid("MissingObject"))?;
-        let bones = self.ids_by_vertex[slot as usize];
+        let bones = self
+            .draft
+            .bone_ids(slot)
+            .ok_or_else(|| invalid("MissingObject"))?;
         let lanes = weights
             .into_iter()
             .enumerate()
@@ -220,17 +228,86 @@ impl SkinPreview {
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(NativeExportRig {
-            revision: format!("flver-rig:{}", self.rig.revision()),
+            revision: self.rig.revision().to_owned(),
             bones,
         })
     }
 
-    pub fn edit(&mut self, operation: WeightOperation<'_>) -> Result<Option<Arc<Mesh>>> {
+    pub fn edit(
+        &mut self,
+        mesh: &mut Arc<Mesh>,
+        operation: WeightOperation<'_>,
+    ) -> Result<Option<SkinBounds>> {
         self.draft
             .edit_checked(self.draft.stamp(), operation, |draft| {
-                Self::mesh_for(&self.mesh, draft, &self.pose, &mut self.scratch)
+                // At rest an edit cannot move the bind positions. Keep the exact
+                // original f32 buffer and do not visit every vertex on each stroke.
+                let Some((pose, root)) = &self.pose else {
+                    return Ok(self.reference_bounds);
+                };
+                draft.project_mesh(pose, *root, Arc::make_mut(mesh), &mut self.staging)
             })
             .map_err(rejected)
+    }
+
+    pub fn motion_info(&self) -> Option<NativeSkinMotion> {
+        self.motion.as_ref().map(|(_, info)| info.clone())
+    }
+
+    pub fn open_motion(
+        &mut self,
+        mesh: &mut Arc<Mesh>,
+        project: NativeMotionProject,
+    ) -> Result<SkinBounds> {
+        let mut candidate = NativeMotion::bind(project, Some(Arc::clone(&self.rig)))?;
+        let sample = candidate.sample_pose(0.0)?;
+        let info = candidate.preview(&sample, false);
+        let bounds = self.apply_pose(mesh, sample.target, [0.0; 3])?;
+        self.motion = Some((candidate, info));
+        Ok(bounds)
+    }
+
+    pub fn seek_motion(
+        &mut self,
+        mesh: &mut Arc<Mesh>,
+        time: f64,
+        place_root: bool,
+    ) -> Result<SkinBounds> {
+        let (motion, info) = self.motion.as_mut().ok_or_else(|| invalid("Closed"))?;
+        let sample = motion.sample_pose(time)?;
+        let root = match (sample.target_root, place_root) {
+            (RootSample::Known(delta), true) => delta,
+            (RootSample::Unknown, true) => return Err(invalid("RootUnknown")),
+            (_, false) => [0.0; 3],
+        };
+        let bounds = self
+            .draft
+            .project_mesh(&sample.target, root, Arc::make_mut(mesh), &mut self.staging)
+            .map_err(rejected)?;
+        *info = motion.preview(&sample, place_root);
+        self.pose = Some((sample.target, root));
+        Ok(bounds)
+    }
+
+    fn apply_pose(
+        &mut self,
+        mesh: &mut Arc<Mesh>,
+        pose: Pose,
+        root: [f64; 3],
+    ) -> Result<SkinBounds> {
+        let bounds = self
+            .draft
+            .project_mesh(&pose, root, Arc::make_mut(mesh), &mut self.staging)
+            .map_err(rejected)?;
+        self.pose = Some((pose, root));
+        Ok(bounds)
+    }
+
+    pub fn restore_bind(&mut self, mesh: &mut Arc<Mesh>) -> SkinBounds {
+        *mesh = Arc::clone(&self.reference);
+        self.pose = None;
+        self.motion = None;
+        self.reference_bounds
     }
 
     pub fn review(&self, changes: &[WeightChange], locked: &[u32]) -> Result<Vec<WeightReview>> {
@@ -247,24 +324,27 @@ impl SkinPreview {
         self.draft.can_redo()
     }
 
-    pub fn try_pose(&mut self, bone: u32, angle_degrees: f64) -> Result<Arc<Mesh>> {
+    pub fn try_pose(
+        &mut self,
+        mesh: &mut Arc<Mesh>,
+        bone: u32,
+        angle_degrees: f64,
+    ) -> Result<SkinBounds> {
         if !angle_degrees.is_finite() || !(-180.0..=180.0).contains(&angle_degrees) {
             return Err(invalid("InvalidNumber"));
         }
-        let next = if angle_degrees == 0.0 {
-            self.rig.reference_pose()
-        } else {
-            let mut local = self
-                .rig
-                .local_reference(bone)
-                .ok_or_else(|| invalid("MissingBone"))?;
-            local.rotation = merge_quat(local.rotation, axis(angle_degrees.to_radians(), 1));
-            self.rig.pose(&[(bone, local)]).map_err(rejected)?
-        };
-        let mesh =
-            Self::mesh_for(&self.mesh, &self.draft, &next, &mut self.scratch).map_err(rejected)?;
-        self.pose = next;
-        Ok(mesh)
+        if angle_degrees == 0.0 {
+            return Ok(self.restore_bind(mesh));
+        }
+        let mut local = self
+            .rig
+            .local_reference(bone)
+            .ok_or_else(|| invalid("MissingBone"))?;
+        local.rotation = merge_quat(local.rotation, axis(angle_degrees.to_radians(), 1));
+        let next = self.rig.pose(&[(bone, local)]).map_err(rejected)?;
+        let bounds = self.apply_pose(mesh, next, [0.0; 3])?;
+        self.motion = None;
+        Ok(bounds)
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -272,22 +352,5 @@ impl SkinPreview {
     }
     pub fn changes(&self) -> Vec<NativeWeightChange> {
         self.draft.changes().into_iter().map(Into::into).collect()
-    }
-
-    fn mesh_for(
-        mesh: &Mesh,
-        draft: &SkinDraft,
-        pose: &Pose,
-        scratch: &mut Vec<(u32, [f64; 3])>,
-    ) -> std::result::Result<Arc<Mesh>, RigError> {
-        draft.deform_into(pose, scratch)?;
-        let positions = scratch
-            .iter()
-            .map(|(_, position)| position.map(|x| x as f32))
-            .collect();
-        Ok(Arc::new(
-            mesh.with_positions(positions)
-                .map_err(|_| RigError::InvalidTransform)?,
-        ))
     }
 }

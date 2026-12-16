@@ -62,12 +62,15 @@ function Drawing({ sample, first, yaw, placeRoot }: {
 }
 
 function downloadProjection(filename: string, value: unknown) {
-  const url = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2) + '\n'], { type: 'application/json' }));
+  const blob = new Blob([JSON.stringify(value)], { type: 'application/json' });
+  if (blob.size > NATIVE_MOTION_PROJECT_MAX_BYTES) return false;
+  const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;
   anchor.download = filename;
   anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return true;
 }
 
 export function NativeMotionPreview({ send, captureSource }: {
@@ -290,14 +293,20 @@ export function NativeMotionPreview({ send, captureSource }: {
             </li>)}</ul>
             {fullProject && targetInput && <>
               <button type="button" onClick={() => void open(new Blob([JSON.stringify(targetInput)]))}>预览映射</button>
-              <button type="button" onClick={() => downloadProjection('SoulForge-动作预览方案.json', fullProject)}>下载预览方案给 CLI</button>
+              <button type="button" onClick={() => {
+                const saved = downloadProjection('SoulForge-动作预览方案.json', fullProject);
+                setStatus(saved ? undefined : '动作方案超过网格与 CLI 的 4 MiB 上限，本次未下载。');
+              }}>下载网格与 CLI 动作方案</button>
             </>}
           </fieldset>}
-          <button type="button" disabled={busy} onClick={() => downloadProjection('SoulForge-目标骨槽映射模板.json', {
-            schema: 1, sourceRevision: captured.source.revision, clipRevision: captured.clip.revision,
-            sourceSlots: captured.source.bones.map(bone => ({ slot: bone.slot, label: bone.label, parent: bone.parent })),
-            target: { revision: '', bones: [] }, mappings: [], rootPolicy: { kind: 'in-place' },
-          })}>下载目标映射模板</button>
+          <button type="button" disabled={busy} onClick={() => {
+            const saved = downloadProjection('SoulForge-目标骨槽映射模板.json', {
+              schema: 1, sourceRevision: captured.source.revision, clipRevision: captured.clip.revision,
+              sourceSlots: captured.source.bones.map(bone => ({ slot: bone.slot, label: bone.label, parent: bone.parent })),
+              target: { revision: '', bones: [] }, mappings: [], rootPolicy: { kind: 'in-place' },
+            });
+            setStatus(saved ? undefined : '目标映射模板超过 4 MiB 上限。');
+          }}>下载目标映射模板</button>
         </>
       )}
       <label>动作方案 JSON <input type="file" accept=".json,application/json" disabled={busy}

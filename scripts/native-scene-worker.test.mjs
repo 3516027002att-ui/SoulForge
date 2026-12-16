@@ -165,6 +165,33 @@ test('desktop worker retains map drafts, publishes exact surfaces, evaluates mot
   assert.deepEqual((await ask(conflict)).current, [{ current: 90, conflict: true }, { current: 165, conflict: true }]);
   await assert.rejects(ask({ ...conflict, kind: 'skin-draft-apply' }), /Conflict/);
 
+  const weightsBeforeMotion = (await ask({ kind: 'draft' })).weights;
+  const bound = JSON.parse(project);
+  bound.target = (await ask({ kind: 'skin-rig', stamp: divergent.state.stamp })).rig;
+  bound.mappings[0].target = 1;
+  delete bound.foot;
+  const openMotion = { kind: 'skin-motion-open', stamp: divergent.state.stamp, project: JSON.stringify(bound) };
+  const animation = await ask(openMotion);
+  assert.equal(animation.state.skinMotion.time, 0);
+  assert.equal(animation.state.skinMotion.targetRevision, bound.target.revision);
+  await assert.rejects(ask(openMotion), /StaleState/);
+  await assert.rejects(ask({ ...openMotion, stamp: animation.state.stamp, project: '界'.repeat(1_500_000) }), /Capacity/);
+  await assert.rejects(ask({ ...openMotion, stamp: animation.state.stamp, project: '{invalid' }), /MotionSchema/);
+  await assert.rejects(ask({ ...openMotion, stamp: animation.state.stamp, project }), /IncompatibleRig/);
+  const seek = { kind: 'skin-motion-seek', stamp: animation.state.stamp, time: 1, placeRoot: true };
+  const scrub = await ask(seek);
+  assert.deepEqual(scrub.state.skinMotion.targetRoot, endpoint.result.frames[0].targetRoot);
+  assert.deepEqual(scrub.state.skinMotion.sourceRoot, [10,0,0]);
+  assert.equal(scrub.state.skinMotion.time, 1);
+  assert.equal(scrub.state.skinMotion.target, undefined);
+  await ask({ kind: 'park' });
+  await assert.rejects(ask(seek), /Closed/);
+  const returned = await ask({ kind: 'rebind' });
+  assert.deepEqual(returned.state.skinMotion, scrub.state.skinMotion);
+  const settled = await ask({ kind: 'skin-motion-close', stamp: returned.state.stamp });
+  assert.equal(settled.state.skinMotion, undefined);
+  assert.deepEqual((await ask({ kind: 'draft' })).weights, weightsBeforeMotion);
+
   const dds = Buffer.alloc(148 + 16 + 4 + 2, 0);
   dds.write('DDS ', 0);
   dds.write('DX10', 84);

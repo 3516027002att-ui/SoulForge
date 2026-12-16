@@ -4,8 +4,9 @@ use crate::wire::{invalid, rejected};
 use napi::Result;
 use napi_derive::napi;
 use soulforge_scene::{
-    BoneMapping, BoneSlot, BoneTrack, LocalPose, MotionClip, MotionKey, MotionScratch,
-    RetargetPlan, Rig, RigError, RootKey, RootPolicy, RootSample, RootTrack, TrackCoverage,
+    BoneMapping, BoneSlot, BoneTrack, LocalPose, MotionClip, MotionKey, MotionSample,
+    MotionScratch, RetargetPlan, Rig, RigError, RootKey, RootPolicy, RootSample, RootTrack,
+    TrackCoverage,
 };
 use std::sync::Arc;
 
@@ -57,15 +58,13 @@ pub struct NativeMotionRig {
     pub bones: Vec<NativeMotionBone>,
 }
 impl NativeMotionRig {
-    fn rig(self) -> Result<(Arc<Rig>, Vec<(u32, Option<u32>)>)> {
-        let mut ids = Vec::with_capacity(self.bones.len());
+    fn rig(self) -> Result<Arc<Rig>> {
         let rows = self
             .bones
             .into_iter()
             .map(|bone| {
                 let id = slot(bone.slot)?;
                 let parent = bone.parent.map(slot).transpose()?;
-                ids.push((id, parent));
                 Ok(BoneSlot {
                     id,
                     parent,
@@ -73,10 +72,7 @@ impl NativeMotionRig {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        Ok((
-            Arc::new(Rig::new(self.revision, rows).map_err(rejected)?),
-            ids,
-        ))
+        Ok(Arc::new(Rig::new(self.revision, rows).map_err(rejected)?))
     }
 }
 
@@ -233,15 +229,24 @@ pub struct NativeMotion {
     target_revision: String,
     scratch: MotionScratch,
 }
-#[napi]
 impl NativeMotion {
-    #[napi(constructor)]
-    pub fn open(project: NativeMotionProject) -> Result<Self> {
+    pub(crate) fn bind(project: NativeMotionProject, resident: Option<Arc<Rig>>) -> Result<Self> {
         if project.schema != 1.0 {
             return Err(invalid("MotionSchema"));
         }
-        let (source, _) = project.source.rig()?;
-        let (target, target_slots) = project.target.rig()?;
+        let source = project.source.rig()?;
+        let candidate = project.target.rig()?;
+        // An identical revision alone cannot authorize a different rest pose.
+        // Use the resident rig id for deformation, never the imported rig id.
+        let target = if let Some(active) = resident {
+            if !active.same_reference(&candidate) {
+                return Err(invalid("IncompatibleRig"));
+            }
+            active
+        } else {
+            candidate
+        };
+        let target_slots = target.slots().map(|bone| (bone.id, bone.parent)).collect();
         let source_revision = source.revision().to_owned();
         let target_revision = target.revision().to_owned();
         let clip = project.clip.clip(&source)?;
@@ -273,6 +278,58 @@ impl NativeMotion {
         })
     }
 
+    pub(crate) fn sample_pose(&mut self, time: f64) -> Result<MotionSample> {
+        self.plan
+            .sample_with_scratch(&self.clip, time, &mut self.scratch)
+            .map_err(rejected)
+    }
+
+    pub(crate) fn preview(&self, sample: &MotionSample, place_root: bool) -> NativeSkinMotion {
+        let root = |value| match value {
+            RootSample::Known(v) => Some(v.to_vec()),
+            RootSample::Unknown => None,
+        };
+        NativeSkinMotion {
+            source_revision: self.source_revision.clone(),
+            target_revision: self.target_revision.clone(),
+            clip_revision: self.clip.revision().to_owned(),
+            duration: self.clip.duration(),
+            time: sample.time,
+            root_status: match sample.target_root {
+                RootSample::Unknown => "unknown",
+                RootSample::Known(_) => "known",
+            }
+            .into(),
+            source_root: root(sample.source_root),
+            target_root: root(sample.target_root),
+            place_root,
+            source_scale_changed: sample.source_scale_changed,
+        }
+    }
+}
+
+#[napi(object)]
+#[derive(Clone)]
+pub struct NativeSkinMotion {
+    pub source_revision: String,
+    pub target_revision: String,
+    pub clip_revision: String,
+    pub duration: f64,
+    pub time: f64,
+    pub root_status: String,
+    pub source_root: Option<Vec<f64>>,
+    pub target_root: Option<Vec<f64>>,
+    pub place_root: bool,
+    pub source_scale_changed: bool,
+}
+
+#[napi]
+impl NativeMotion {
+    #[napi(constructor)]
+    pub fn open(project: NativeMotionProject) -> Result<Self> {
+        Self::bind(project, None)
+    }
+
     #[napi]
     pub fn sample(
         &mut self,
@@ -287,10 +344,7 @@ impl NativeMotion {
         }
         let mut frames = Vec::with_capacity(times.len());
         for time in times {
-            let sample = self
-                .plan
-                .sample_with_scratch(&self.clip, time, &mut self.scratch)
-                .map_err(rejected)?;
+            let sample = self.sample_pose(time)?;
             let target = self
                 .target_slots
                 .iter()

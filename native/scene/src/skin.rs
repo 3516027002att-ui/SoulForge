@@ -1,9 +1,9 @@
 //! Narrow editable skin contract: known four-lane UNORM8 weights summing to
 //! 255, already bound original slots, explicitly known vertex space.
 
-use crate::StateStamp;
 use crate::document::next_scene_id;
 use crate::rig::{Pose, Rig, RigError};
+use crate::{Mesh, StateStamp};
 use glam::DVec3;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
@@ -64,20 +64,73 @@ struct WeightPlan {
     updates: WeightGroup,
 }
 
+// FLVER projections contain every vertex once in physical order. Only
+// arbitrary scattered projections need a hash table for reverse lookup.
+enum VertexIndex {
+    Dense(usize),
+    Sparse(HashMap<u32, usize>),
+}
+
+impl VertexIndex {
+    fn get(&self, slot: u32) -> Option<usize> {
+        match self {
+            Self::Dense(len) => ((slot as usize) < *len).then_some(slot as usize),
+            Self::Sparse(slots) => slots.get(&slot).copied(),
+        }
+    }
+}
+
+// Store palette indices rather than original bone ids. The spare u16 value
+// represents an unused lane even when a real bone has the id u32::MAX.
+const UNUSED: u16 = u16::MAX;
+
+// Preserve exact division rounding while avoiding four divides per vertex.
+const UNORM8: [f64; 256] = {
+    let mut values = [0.0; 256];
+    let mut i = 0;
+    while i < values.len() {
+        values[i] = i as f64 / 255.0;
+        i += 1;
+    }
+    values
+};
+
 struct Vertex {
     slot: u32,
-    original_bones: [Option<u32>; 4],
-    bones: [Option<usize>; 4],
+    bones: [u16; 4],
     local_points: [DVec3; 4],
     original: [u8; 4],
     weights: [u8; 4],
+}
+
+impl Vertex {
+    fn bone_ids(&self, rig: &Rig) -> [Option<u32>; 4] {
+        self.bones
+            .map(|index| (index != UNUSED).then(|| rig.slot_id(usize::from(index))))
+    }
+
+    #[inline]
+    fn point(&self, pose: &Pose) -> Result<DVec3, RigError> {
+        let mut point = DVec3::ZERO;
+        for i in 0..4 {
+            if self.weights[i] != 0 {
+                let bone = pose
+                    .world
+                    .get(usize::from(self.bones[i]))
+                    .ok_or(RigError::MissingBone)?;
+                point += bone.transform_point3(self.local_points[i])
+                    * UNORM8[usize::from(self.weights[i])];
+            }
+        }
+        Ok(point)
+    }
 }
 
 pub struct SkinDraft {
     revision: String,
     rig: Arc<Rig>,
     stamp: StateStamp,
-    index: HashMap<u32, usize>,
+    index: VertexIndex,
     data: Vec<Vertex>,
     changed: BTreeSet<u32>,
     changed_lanes: usize,
@@ -92,17 +145,31 @@ impl SkinDraft {
         rig: Arc<Rig>,
         vertices: Vec<SkinVertex>,
     ) -> Result<Self, RigError> {
-        if revision.is_empty() || revision.len() > 1024 || vertices.len() > MAX_SKIN_VERTICES {
+        if revision.is_empty()
+            || revision.len() > 1024
+            || vertices.len() > MAX_SKIN_VERTICES
+            || rig.len() > usize::from(UNUSED)
+        {
             return Err(RigError::Capacity);
         }
-        let mut index = HashMap::with_capacity(vertices.len());
+        let mut index = if vertices
+            .iter()
+            .enumerate()
+            .all(|(i, v)| i == v.slot as usize)
+        {
+            VertexIndex::Dense(vertices.len())
+        } else {
+            VertexIndex::Sparse(HashMap::with_capacity(vertices.len()))
+        };
         let mut data = Vec::with_capacity(vertices.len());
         for vertex in vertices {
             if vertex.space == VertexSpace::BakedPreview {
                 return Err(RigError::UnsupportedSpace);
             }
-            if index.insert(vertex.slot, data.len()).is_some() {
-                return Err(RigError::UnsupportedWeights);
+            if let VertexIndex::Sparse(slots) = &mut index {
+                if slots.insert(vertex.slot, data.len()).is_some() {
+                    return Err(RigError::UnsupportedWeights);
+                }
             }
             if vertex.weights.into_iter().map(u16::from).sum::<u16>() != 255 {
                 return Err(RigError::UnsupportedWeights);
@@ -111,7 +178,7 @@ impl SkinDraft {
             if !point.is_finite() {
                 return Err(RigError::InvalidTransform);
             }
-            let mut bones = [None; 4];
+            let mut bones = [UNUSED; 4];
             let mut local_points = [DVec3::ZERO; 4];
             for i in 0..4 {
                 let Some(bone) = vertex.bones[i] else {
@@ -121,7 +188,7 @@ impl SkinDraft {
                     continue;
                 };
                 let mapped = rig.index.get(&bone).copied().ok_or(RigError::MissingBone)?;
-                bones[i] = Some(mapped);
+                bones[i] = mapped as u16;
                 local_points[i] = match vertex.space {
                     VertexSpace::BindModel => rig.inverse_reference[mapped].transform_point3(point),
                     VertexSpace::PerBoneLocal => point,
@@ -133,7 +200,6 @@ impl SkinDraft {
             }
             data.push(Vertex {
                 slot: vertex.slot,
-                original_bones: vertex.bones,
                 bones,
                 local_points,
                 original: vertex.weights,
@@ -166,7 +232,13 @@ impl SkinDraft {
     }
 
     pub fn weights(&self, slot: u32) -> Option<[u8; 4]> {
-        self.index.get(&slot).map(|i| self.data[*i].weights)
+        self.index.get(slot).map(|i| self.data[i].weights)
+    }
+
+    pub fn bone_ids(&self, slot: u32) -> Option<[Option<u32>; 4]> {
+        self.index
+            .get(slot)
+            .map(|i| self.data[i].bone_ids(&self.rig))
     }
 
     /// A stroke transfers encoded units between existing influences. Display
@@ -213,22 +285,17 @@ impl SkinDraft {
         let locked: BTreeSet<u32> = locked.iter().copied().collect();
         let mut updates = Vec::with_capacity(unique.len());
         for slot in unique {
-            let i = self
-                .index
-                .get(&slot)
-                .copied()
-                .ok_or(RigError::UnsupportedWeights)?;
+            let i = self.index.get(slot).ok_or(RigError::UnsupportedWeights)?;
             let vertex = &self.data[i];
-            let (Some(donor_bone), Some(receiver_bone)) =
-                (vertex.original_bones[from], vertex.original_bones[to])
-            else {
+            let ids = vertex.bone_ids(&self.rig);
+            let (Some(donor_bone), Some(receiver_bone)) = (ids[from], ids[to]) else {
                 return Err(RigError::UnsupportedWeights);
             };
             if locked.contains(&donor_bone) || locked.contains(&receiver_bone) {
                 return Err(RigError::LockedInfluence);
             }
             // Editing a display bone may not split a pair of duplicate weight lanes.
-            for (t, bone) in vertex.original_bones.iter().enumerate() {
+            for (t, bone) in ids.iter().enumerate() {
                 if t != from && *bone == Some(donor_bone) || t != to && *bone == Some(receiver_bone)
                 {
                     return Err(RigError::UnsupportedWeights);
@@ -256,19 +323,20 @@ impl SkinDraft {
         let locked: BTreeSet<u32> = locked.iter().copied().collect();
         let mut staged = BTreeMap::new();
         for change in changes {
-            let index = *self
+            let index = self
                 .index
-                .get(&change.vertex)
+                .get(change.vertex)
                 .ok_or(RigError::UnsupportedWeights)?;
             let v = &self.data[index];
+            let ids = v.bone_ids(&self.rig);
             let lane = usize::from(change.lane);
             if lane >= 4
                 || change.before == 0
                 || change.after == 0
                 || change.before == change.after
                 || v.original[lane] != change.before
-                || v.original_bones[lane] != Some(change.bone)
-                || v.original_bones
+                || ids[lane] != Some(change.bone)
+                || ids
                     .iter()
                     .filter(|&&bone| bone == Some(change.bone))
                     .count()
@@ -314,7 +382,8 @@ impl SkinDraft {
         let review = changes
             .iter()
             .map(|change| WeightReview {
-                current: self.data[self.index[&change.vertex]].weights[usize::from(change.lane)],
+                current: self.data[self.index.get(change.vertex).expect("validated slot")].weights
+                    [usize::from(change.lane)],
                 conflict: conflicts.contains(&change.vertex),
             })
             .collect();
@@ -434,9 +503,9 @@ impl SkinDraft {
     pub fn changes(&self) -> Vec<WeightChange> {
         let mut result = Vec::with_capacity(self.changed_lanes);
         for &slot in &self.changed {
-            let v = &self.data[self.index[&slot]];
-            for k in 0..4 {
-                if let Some(bone) = v.original_bones[k] {
+            let v = &self.data[self.index.get(slot).expect("dirty slot")];
+            for (k, bone) in v.bone_ids(&self.rig).into_iter().enumerate() {
+                if let Some(bone) = bone {
                     if v.weights[k] != v.original[k] {
                         result.push(WeightChange {
                             vertex: slot,
@@ -463,14 +532,7 @@ impl SkinDraft {
         output.clear();
         output.reserve(self.data.len());
         for v in &self.data {
-            let mut point = DVec3::ZERO;
-            for i in 0..4 {
-                if v.weights[i] != 0 {
-                    let bone = v.bones[i].ok_or(RigError::MissingBone)?;
-                    point += pose.world[bone].transform_point3(v.local_points[i])
-                        * (f64::from(v.weights[i]) / 255.0);
-                }
-            }
+            let point = v.point(pose)?;
             if !point.is_finite() {
                 output.clear();
                 return Err(RigError::InvalidTransform);
@@ -478,6 +540,41 @@ impl SkinDraft {
             output.push((v.slot, point.to_array()));
         }
         Ok(())
+    }
+
+    /// Project a dense skin into a staging buffer in original vertex order.
+    /// Check f32 representability and accumulate the actual visible bounds in
+    /// the same pass. A failed projection cannot change the displayed mesh.
+    pub fn project_mesh(
+        &self,
+        pose: &Pose,
+        root: [f64; 3],
+        mesh: &mut Mesh,
+        staging: &mut Vec<[f32; 3]>,
+    ) -> Result<([f64; 3], [f64; 3]), RigError> {
+        if pose.rig_id != self.rig.id {
+            return Err(RigError::Stale);
+        }
+        if !matches!(self.index, VertexIndex::Dense(_)) || self.data.len() != mesh.positions().len()
+        {
+            return Err(RigError::UnsupportedSpace);
+        }
+        let offset = DVec3::from_array(root);
+        let mut min = glam::Vec3::splat(f32::INFINITY);
+        let mut max = glam::Vec3::splat(f32::NEG_INFINITY);
+        staging.clear();
+        staging.reserve_exact(self.data.len());
+        for vertex in &self.data {
+            let point = (vertex.point(pose)? + offset).as_vec3();
+            if !point.is_finite() {
+                return Err(RigError::InvalidTransform);
+            }
+            min = min.min(point);
+            max = max.max(point);
+            staging.push(point.to_array());
+        }
+        mesh.swap_validated_positions(staging);
+        Ok((min.as_dvec3().to_array(), max.as_dvec3().to_array()))
     }
 
     fn set_weights(&mut self, index: usize, value: [u8; 4]) {

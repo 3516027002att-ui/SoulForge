@@ -4,6 +4,129 @@ use std::sync::Arc;
 const ROOT: u32 = 10;
 const CHILD: u32 = 20;
 
+#[test]
+fn dense_projection_reuses_two_buffers_preserves_order_and_publishes_only_finite_positions() {
+    let rig = rig();
+    let pose = rig.pose(&[(CHILD, local(13.0))]).unwrap();
+    let data: Vec<_> = (0..3)
+        .map(|i| vertex(i, VertexSpace::BindModel, [100, 155, 0, 0]))
+        .collect();
+    let draft = SkinDraft::new("a".into(), Arc::clone(&rig), data).unwrap();
+    let mut mesh = Mesh::new(
+        vec![[0.0; 3]; 3],
+        vec![Triangle {
+            indices: [2, 0, 1],
+            source_primitive: 47,
+        }],
+    )
+    .unwrap();
+    let first = mesh.positions().as_ptr();
+    let mut scratch = Vec::new();
+    let mut reference = Vec::new();
+    draft.deform_into(&pose, &mut reference).unwrap();
+    let root = [0.25, 1.0, -5.0];
+    let (min, max) = draft
+        .project_mesh(&pose, root, &mut mesh, &mut scratch)
+        .unwrap();
+    assert_eq!(scratch.as_ptr(), first);
+    let second = mesh.positions().as_ptr();
+    assert_ne!(first, second);
+    assert_eq!((min, max), mesh.bounds());
+    for (slot, p) in reference {
+        let expected = std::array::from_fn(|i| (p[i] + root[i]) as f32);
+        assert_eq!(mesh.positions()[slot as usize], expected);
+    }
+    assert_eq!(
+        draft.bone_ids(0),
+        Some([Some(ROOT), Some(CHILD), None, None])
+    );
+    assert_eq!(draft.bone_ids(3), None);
+    assert_eq!(mesh.source_vertices(47), Some([2, 0, 1]));
+    let visible = mesh.positions().to_vec();
+    for offset in [f64::NAN, f64::INFINITY, 1.0e70] {
+        assert_eq!(
+            draft.project_mesh(&pose, [offset, 0.0, 0.0], &mut mesh, &mut scratch),
+            Err(RigError::InvalidTransform)
+        );
+        assert_eq!(mesh.positions(), visible.as_slice());
+        assert_eq!(mesh.positions().as_ptr(), second);
+    }
+    let foreign = soulforge_scene::Rig::new("another".into(), rig.slots().collect()).unwrap();
+    assert_eq!(
+        draft.project_mesh(&foreign.reference_pose(), root, &mut mesh, &mut scratch),
+        Err(RigError::Stale)
+    );
+    draft
+        .project_mesh(&pose, root, &mut mesh, &mut scratch)
+        .unwrap();
+    assert_eq!(mesh.positions().as_ptr(), first);
+    assert_eq!(scratch.as_ptr(), second);
+    let sparse = SkinDraft::new(
+        "b".into(),
+        rig,
+        (1..=3)
+            .map(|i| vertex(i, VertexSpace::BindModel, [100, 155, 0, 0]))
+            .collect(),
+    )
+    .unwrap();
+    assert_eq!(
+        sparse.project_mesh(&pose, root, &mut mesh, &mut scratch),
+        Err(RigError::UnsupportedSpace)
+    );
+    assert_eq!(
+        sparse.bone_ids(3),
+        Some([Some(ROOT), Some(CHILD), None, None])
+    );
+    assert_eq!(mesh.positions(), visible.as_slice());
+}
+
+#[test]
+fn dense_and_sparse_palettes_keep_all_original_u32_ids_distinct_from_unused_lanes() {
+    let rig = Arc::new(
+        Rig::new(
+            "palette".into(),
+            vec![
+                BoneSlot {
+                    id: u32::MAX,
+                    parent: None,
+                    reference: local(0.0),
+                },
+                BoneSlot {
+                    id: 65535,
+                    parent: Some(u32::MAX),
+                    reference: local(1.0),
+                },
+            ],
+        )
+        .unwrap(),
+    );
+    let bones = [Some(u32::MAX), Some(65535), None, None];
+    for slot in [0, u32::MAX] {
+        let data = SkinVertex {
+            bones,
+            ..vertex(slot, VertexSpace::BindModel, [200, 55, 0, 0])
+        };
+        let mut draft = SkinDraft::new("mesh".into(), Arc::clone(&rig), vec![data]).unwrap();
+        assert_eq!(draft.bone_ids(slot), Some(bones));
+        assert_eq!(draft.bone_ids(12), None);
+        assert_eq!(
+            draft.transfer(draft.stamp(), &[slot], 0, 1, 2, &[u32::MAX]),
+            Err(RigError::LockedInfluence)
+        );
+        draft
+            .transfer(draft.stamp(), &[slot], 0, 1, 2, &[])
+            .unwrap();
+        assert_eq!(
+            draft
+                .changes()
+                .into_iter()
+                .map(|edit| (edit.vertex, edit.bone, edit.after))
+                .collect::<Vec<_>>(),
+            [(slot, u32::MAX, 198), (slot, 65535, 57)]
+        );
+    }
+}
+
 fn local(x: f64) -> LocalPose {
     let mut pose = LocalPose::IDENTITY;
     pose.translation[0] = x;

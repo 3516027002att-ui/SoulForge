@@ -12,10 +12,11 @@ mod wire;
 
 use map_draft::{NativeChange, NativeMapDraft};
 use map_residency::{MapModel, MountedMap, NativeMapResidency};
+use motion_projection::{NativeMotionProject, NativeSkinMotion};
 use napi::{Result, bindgen_prelude::Buffer};
 use napi_derive::napi;
 use skin_draft::{NativeSkinDraft, NativeWeightChange, NativeWeightReview};
-use skin_preview::{NativeExportRig, NativeFlverSkin, PreviewVertex, SkinPreview};
+use skin_preview::{NativeExportRig, NativeFlverSkin, PreviewVertex, SkinBounds, SkinPreview};
 use soulforge_scene::{
     DrawItem, DrawRole, DrawTexturePreview, HitElement, Mesh, ObjectKey, Scene, SceneObject,
     StateStamp, TextureDraft, Triangle, Viewport, WeightOperation, WrapMode,
@@ -32,6 +33,8 @@ pub struct NativeState {
     pub uv_sets: u32,
     pub material_preview: Option<NativeMaterialPreview>,
     pub skin_available: bool,
+    pub skin_motion: Option<NativeSkinMotion>,
+    pub skin_bounds: Option<NativeBounds>,
     pub stamp: NativeStamp,
     pub selected: Option<NativeObject>,
     pub dirty: bool,
@@ -191,6 +194,7 @@ impl NativeScene {
                             draw,
                             scene.source().revision.clone(),
                             Arc::clone(&mesh),
+                            (min, max),
                             input,
                         )
                         .ok()
@@ -304,6 +308,8 @@ impl NativeScene {
                     .map(|(_, description)| description.clone())
             }),
             skin_available: self.skin.is_some(),
+            skin_motion: self.skin.as_ref().and_then(SkinPreview::motion_info),
+            skin_bounds: self.skin.as_ref().and_then(|_| self.bounds()),
             stamp: self.scene.stamp().into(),
             selected: self
                 .scene
@@ -494,16 +500,39 @@ impl NativeScene {
         bone: f64,
         degrees: f64,
     ) -> Result<NativeState> {
-        let stamp = stamp.try_into()?;
-        self.assert_current(stamp)?;
-        let skin = self
-            .skin
-            .as_mut()
-            .ok_or_else(|| invalid("UnsupportedField"))?;
-        let mesh = skin.try_pose(exact_u32(bone)?, degrees)?;
-        self.draws[skin.draw].mesh = mesh;
-        self.scene.revise_projection(stamp).map_err(rejected)?;
-        Ok(self.state())
+        self.project_skin(stamp.try_into()?, |skin, mesh| {
+            skin.try_pose(mesh, exact_u32(bone)?, degrees).map(Some)
+        })
+    }
+
+    #[napi]
+    pub fn skin_motion_open(
+        &mut self,
+        stamp: NativeStamp,
+        project: NativeMotionProject,
+    ) -> Result<NativeState> {
+        self.project_skin(stamp.try_into()?, |skin, mesh| {
+            skin.open_motion(mesh, project).map(Some)
+        })
+    }
+
+    #[napi]
+    pub fn skin_motion_seek(
+        &mut self,
+        stamp: NativeStamp,
+        time: f64,
+        place_root: bool,
+    ) -> Result<NativeState> {
+        self.project_skin(stamp.try_into()?, |skin, mesh| {
+            skin.seek_motion(mesh, time, place_root).map(Some)
+        })
+    }
+
+    #[napi]
+    pub fn skin_motion_close(&mut self, stamp: NativeStamp) -> Result<NativeState> {
+        self.project_skin(stamp.try_into()?, |skin, mesh| {
+            Ok(Some(skin.restore_bind(mesh)))
+        })
     }
 
     #[napi]
@@ -840,13 +869,21 @@ impl NativeScene {
         stamp: StateStamp,
         operation: WeightOperation<'_>,
     ) -> Result<NativeState> {
+        self.project_skin(stamp, |skin, mesh| skin.edit(mesh, operation))
+    }
+
+    fn project_skin(
+        &mut self,
+        stamp: StateStamp,
+        project: impl FnOnce(&mut SkinPreview, &mut Arc<Mesh>) -> Result<Option<SkinBounds>>,
+    ) -> Result<NativeState> {
         self.assert_current(stamp)?;
         let skin = self
             .skin
             .as_mut()
             .ok_or_else(|| invalid("UnsupportedField"))?;
-        if let Some(mesh) = skin.edit(operation)? {
-            self.draws[skin.draw].mesh = mesh;
+        if let Some(bounds) = project(skin, &mut self.draws[skin.draw].mesh)? {
+            self.surface_bounds = Some(bounds);
             self.scene.revise_projection(stamp).map_err(rejected)?;
         }
         Ok(self.state())

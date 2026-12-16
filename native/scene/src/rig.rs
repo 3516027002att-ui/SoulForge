@@ -96,6 +96,29 @@ pub struct Pose {
     pub(crate) world: Arc<[DAffine3]>,
 }
 
+/// Reuse the most recent world buffer when its pose has expired. A displayed
+/// pose can keep one buffer alive during the next sample. Callers retaining
+/// more snapshots keep their own immutable allocations, never a mutable alias.
+#[derive(Default)]
+pub(crate) struct PoseScratch {
+    current: Arc<[DAffine3]>,
+    spare: Arc<[DAffine3]>,
+}
+
+impl PoseScratch {
+    fn fill(&mut self, rig: &Rig, local: &[LocalPose]) -> Result<Arc<[DAffine3]>, RigError> {
+        if self.current.len() != rig.len() || Arc::get_mut(&mut self.current).is_none() {
+            std::mem::swap(&mut self.current, &mut self.spare);
+        }
+        if self.current.len() != rig.len() || Arc::get_mut(&mut self.current).is_none() {
+            self.current = std::iter::repeat_n(DAffine3::IDENTITY, rig.len()).collect();
+        }
+        let world = Arc::get_mut(&mut self.current).ok_or(RigError::Stale)?;
+        fill_world(&rig.parents, &rig.order, local, world)?;
+        Ok(Arc::clone(&self.current))
+    }
+}
+
 impl Rig {
     pub fn new(revision: String, definitions: Vec<BoneSlot>) -> Result<Self, RigError> {
         if revision.is_empty()
@@ -148,7 +171,8 @@ impl Rig {
             return Err(RigError::Cycle);
         }
 
-        let reference_world = world_matrices(&parents, &order, &local)?;
+        let mut reference_world = vec![DAffine3::IDENTITY; count];
+        fill_world(&parents, &order, &local, &mut reference_world)?;
         let mut inverse_reference = Vec::with_capacity(count);
         for matrix in &reference_world {
             let inverse = matrix.inverse();
@@ -192,6 +216,35 @@ impl Rig {
                 reference: self.local[i],
             })
     }
+    /// Match by original id. Reordered rows and the two signs of a unit
+    /// quaternion are equivalent. Translation and scale must round trip exactly.
+    pub fn same_reference(&self, other: &Self) -> bool {
+        self.revision == other.revision
+            && self.len() == other.len()
+            && self.slots().all(|slot| {
+                let Some(&index) = other.index.get(&slot.id) else {
+                    return false;
+                };
+                let a = slot.reference;
+                let b = other.local[index];
+                if other.parents[index].map(|i| other.ids[i]) != slot.parent
+                    || a.translation != b.translation
+                    || a.scale != b.scale
+                {
+                    return false;
+                }
+                // JSON serialization and a second normalization can change the last bits.
+                let qa = DQuat::from_array(a.rotation);
+                let qb = DQuat::from_array(b.rotation);
+                let epsilon = 8.0 * f64::EPSILON;
+                qa.abs_diff_eq(qb, epsilon) || qa.abs_diff_eq(-qb, epsilon)
+            })
+    }
+
+    pub(crate) fn slot_id(&self, index: usize) -> u32 {
+        self.ids[index]
+    }
+
     pub fn is_root(&self, bone: u32) -> bool {
         self.index
             .get(&bone)
@@ -223,11 +276,18 @@ impl Rig {
     }
 
     pub(crate) fn pose_from_locals(&self, local: &[LocalPose]) -> Result<Pose, RigError> {
-        let matrices = world_matrices(&self.parents, &self.order, local)?;
+        self.pose_with_scratch(local, &mut PoseScratch::default())
+    }
+
+    pub(crate) fn pose_with_scratch(
+        &self,
+        local: &[LocalPose],
+        scratch: &mut PoseScratch,
+    ) -> Result<Pose, RigError> {
         Ok(Pose {
             rig_id: self.id,
             index: Arc::clone(&self.index),
-            world: matrices.into(),
+            world: scratch.fill(self, local)?,
         })
     }
 }
@@ -247,15 +307,15 @@ impl Pose {
     }
 }
 
-fn world_matrices(
+fn fill_world(
     parent: &[Option<usize>],
     order: &[usize],
     local: &[LocalPose],
-) -> Result<Vec<DAffine3>, RigError> {
-    if local.len() != parent.len() {
+    world: &mut [DAffine3],
+) -> Result<(), RigError> {
+    if local.len() != parent.len() || local.len() != world.len() {
         return Err(RigError::MissingBone);
     }
-    let mut world = vec![DAffine3::IDENTITY; local.len()];
     for &i in order {
         // The parent's accumulated transform is applied once.
         let child = local[i].affine();
@@ -264,5 +324,5 @@ fn world_matrices(
             return Err(RigError::InvalidTransform);
         }
     }
-    Ok(world)
+    Ok(())
 }

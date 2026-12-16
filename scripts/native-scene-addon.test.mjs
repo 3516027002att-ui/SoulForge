@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -53,7 +54,7 @@ test('independent opened scenes and viewports cannot share stale pick or edit to
   assert.throws(() => second.set(first.state().stamp, RIGHT, 'position-x', 1), /StaleState/);
 });
 
-test('FLVER original triangle and UNORM8 weight lanes stay tied to the same native scene', () => {
+function skinnedTriangle() {
   const positions = Buffer.alloc(36);
   [-1, -1, 0, 1, -1, 0, 0, 1, 0].forEach((value, i) => positions.writeFloatLE(value, i * 4));
   const indices = Buffer.from([0, 0, 1, 0, 2, 0]);
@@ -69,6 +70,11 @@ test('FLVER original triangle and UNORM8 weight lanes stay tied to the same nati
   const mesh = { key, faceSet: 7, indexBytes: 2, color: [70,120,220], positions, indices, sourcePrimitives,
     skin: { weights, joints, bones } };
   const row = { key, label: 'same native mesh', position: [0,0,0] };
+  return { row, mesh, weights, bones };
+}
+
+test('FLVER original triangle and UNORM8 weight lanes stay tied to the same native scene', () => {
+  const { row, mesh, weights, bones } = skinnedTriangle();
   const scene = new NativeScene(SOURCE, [row], [mesh]);
   assert.equal(scene.state().skinAvailable, true);
   const layout = { epoch: '1', width: 80, height: 60 };
@@ -138,6 +144,101 @@ test('FLVER original triangle and UNORM8 weight lanes stay tied to the same nati
   assert.equal(incompatible.state().skinAvailable, false);
   assert.throws(() => incompatible.skinRig(incompatible.state().stamp), /UnsupportedField/);
   assert.equal(incompatible.frame(layout, camera).rgba.byteLength, 80 * 60 * 4);
+});
+
+function matchedProject(scene) {
+  const project = JSON.parse(readFileSync(new URL('../testdata/scene/motion-project-sample.json', import.meta.url)));
+  project.target = scene.skinRig(scene.state().stamp);
+  project.target.bones.reverse();
+  project.mappings[0].target = 1;
+  delete project.foot;
+  return project;
+}
+
+test('native motion deforms the exact FLVER bind and preserves weight history and physical picks', () => {
+  const { row, mesh } = skinnedTriangle();
+  const scene = new NativeScene(SOURCE, [row], [mesh]);
+  const project = matchedProject(scene);
+  const layout = { epoch: '1', width: 100, height: 80 };
+  const camera = { center: [0,0,0], yawRadians: 0, pitchRadians: 0, pixelsPerUnit: 28 };
+  const image = () => scene.frame(layout, camera);
+  const start = scene.select(scene.state().stamp, row.key);
+  const rest = image();
+  scene.present(rest.stamp);
+  const opened = scene.skinMotionOpen(start.stamp, project);
+  assert.equal(opened.skinMotion.time, 0);
+  assert.equal(opened.skinMotion.duration, 1);
+  assert.equal(opened.skinMotion.targetRevision, project.target.revision);
+  assert.equal(opened.skinMotion.clipRevision, project.clip.revision);
+  assert.equal(opened.dirty, false);
+  assert.deepEqual(image().rgba, rest.rgba);
+  assert.throws(() => scene.pick(rest.stamp, '1', 50, 40), /StaleFrame/);
+  const pose = scene.skinMotionSeek(opened.stamp, 0.5, false);
+  assert.equal(pose.skinMotion.placeRoot, false);
+  assert.deepEqual(pose.skinMotion.targetRoot, [2.5, 0, 0]);
+  assert.deepEqual(pose.skinMotion.sourceRoot, [5, 0, 0]);
+  const posed = image();
+  assert.notDeepEqual(posed.rgba, rest.rgba);
+  assert.throws(() => scene.skinMotionSeek(opened.stamp, 1, true), /StaleState/);
+  assert.throws(() => scene.skinMotionSeek(pose.stamp, 1.01, true), /InvalidClip/);
+  assert.deepEqual(scene.state(), pose);
+  scene.present(posed.stamp);
+  const hit = scene.pick(posed.stamp, '2', 50, 40);
+  assert.deepEqual(hit.pickedSurface.vertices, [0,1,2]);
+  const changed = scene.skinTransfer(hit.stamp, 0, 0, 1, 60, []);
+  const adjusted = image();
+  assert.notDeepEqual(adjusted.rgba, posed.rgba);
+  assert.equal(changed.skinMotion.time, 0.5);
+  const projected = scene.skinMotionSeek(changed.stamp, 0.5, true);
+  assert.equal(projected.skinMotion.placeRoot, true);
+  assert.notDeepEqual(image().rgba, adjusted.rgba);
+  assert.ok(projected.skinBounds.min[0] > 1);
+  const reset = scene.skinMotionSeek(projected.stamp, 0.5, false);
+  assert.deepEqual(image().rgba, adjusted.rgba);
+  const undone = scene.undo(reset.stamp);
+  assert.equal(undone.canRedo, true);
+  assert.deepEqual(image().rgba, posed.rgba);
+  const closed = scene.skinMotionClose(undone.stamp);
+  assert.equal(closed.skinMotion, undefined);
+  assert.equal(closed.canRedo, true);
+  assert.deepEqual(image().rgba, rest.rgba);
+  assert.throws(() => scene.skinMotionSeek(closed.stamp, 0, false), /Closed/);
+  assert.equal(scene.redo(closed.stamp).dirty, true);
+});
+
+test('a rejected motion replacement keeps the prior sample, mesh, root provenance and draft intact', () => {
+  const { row, mesh } = skinnedTriangle();
+  const scene = new NativeScene(SOURCE, [row], [mesh]);
+  const project = matchedProject(scene);
+  project.clip.root = { kind: 'unknown' };
+  const next = scene.skinMotionOpen(scene.state().stamp, project);
+  const base = scene.skinMotionSeek(next.stamp, .25, false);
+  assert.equal(base.skinMotion.rootStatus, 'unknown');
+  assert.equal(base.skinMotion.sourceRoot, undefined);
+  assert.equal(base.skinMotion.targetRoot, undefined);
+  assert.throws(() => scene.skinMotionSeek(base.stamp, .25, true), /RootUnknown/);
+  for (const alter of [
+    t => { t.revision += 'x'; },
+    t => { delete t.bones[0].parent; },
+    t => { t.bones[0].reference.translation[0] += 1; },
+    t => { t.bones[0].reference.rotation = [0,1,0,0]; },
+    t => { t.bones[0].reference.scale = [2,1,1]; },
+  ]) {
+    const target = structuredClone(project.target);
+    alter(target);
+    assert.throws(() => scene.skinMotionOpen(base.stamp, { ...project, target }), /IncompatibleRig/);
+    assert.deepEqual(scene.state(), base);
+  }
+  const invalid = structuredClone(project);
+  invalid.clip.tracks[0].keys[0].local.translation = [1e60,0,0];
+  invalid.mappings[0].translationScale = 1;
+  assert.throws(() => scene.skinMotionOpen(base.stamp, invalid), /InvalidTransform/);
+  assert.deepEqual(scene.state(), base);
+  const continued = scene.skinMotionSeek(base.stamp, .8, false);
+  assert.equal(continued.skinMotion.time, .8);
+  const manual = scene.skinPose(continued.stamp, 1, 30);
+  assert.equal(manual.skinMotion, undefined);
+  assert.equal(manual.dirty, false);
 });
 
 test('material preview uses original UV without changing raw FLVER or skin draft state', () => {

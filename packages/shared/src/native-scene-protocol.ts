@@ -27,6 +27,8 @@ export interface NativeSceneState {
   canUndo: boolean;
   canRedo: boolean;
   skinAvailable?: boolean;
+  skinMotion?: NativeSkinMotion;
+  skinBounds?: NativeSceneBounds;
   pickedSurface?: { faceSet: number; primitiveStart: number; frameDraw: number; vertices: number[]; mapIdentity?: NativeMapSurfaceSource };
   mapSurface?: NativeMapSurfaceSource;
   mapResidency?: { models: number; instances: number; evictedModels: number };
@@ -146,6 +148,20 @@ export function assembleNativeMotionTarget(value: unknown, input: NativeMotionCa
       mappings: target.mappings, rootPolicy: record(target.rootPolicy) };
   } catch { return undefined; }
 }
+/** Compact motion cursor for the deformed mesh. Bone matrices stay in Rust. */
+export interface NativeSkinMotion {
+  sourceRevision: string;
+  targetRevision: string;
+  clipRevision: string;
+  time: number;
+  duration: number;
+  rootStatus: 'known' | 'unknown';
+  sourceRoot?: NativeSceneVector;
+  targetRoot?: NativeSceneVector;
+  placeRoot: boolean;
+  sourceScaleChanged: boolean;
+}
+
 export interface NativeMotionResult {
   kind: 'retargeted-projection';
   sourceRevision: string;
@@ -213,6 +229,9 @@ export type NativeSceneRequest =
   | { kind: 'material-preview'; lease: string; stamp: NativeSceneStamp; input?: NativeMaterialInput }
   | { kind: 'skin-draft-export'; lease: string; stamp: NativeSceneStamp }
   | { kind: 'skin-draft-review' | 'skin-draft-apply'; lease: string; stamp: NativeSceneStamp; draft: NativeSkinDraft; locked: number[] }
+  | { kind: 'skin-motion-open'; lease: string; stamp: NativeSceneStamp; project: string }
+  | { kind: 'skin-motion-seek'; lease: string; stamp: NativeSceneStamp; time: number; placeRoot: boolean }
+  | { kind: 'skin-motion-close'; lease: string; stamp: NativeSceneStamp }
   | { kind: 'skin-vertex'; lease: string; stamp: NativeSceneStamp; slot: number }
   | { kind: 'skin-rig'; lease: string; stamp: NativeSceneStamp }
   | { kind: 'skin-transfer'; lease: string; stamp: NativeSceneStamp; slot: number; donor: number; receiver: number; units: number; locked: number[] }
@@ -225,7 +244,7 @@ export type NativeSceneAction = Exclude<NativeSceneRequest, NativeMotionRequest 
 
 export type NativeSceneFailure =
   | 'unavailable' | 'invalid' | 'busy' | 'source-unavailable' | 'stale'
-  | 'draft-pending' | 'limit' | 'unsupported-field' | 'worker-failed';
+  | 'draft-pending' | 'limit' | 'unsupported-field' | 'incompatible-rig' | 'unknown-root' | 'worker-failed';
 
 export type NativeSceneReply =
   | { ok: false; code: NativeSceneFailure; pending?: { resource: string; lease: string } }
@@ -404,14 +423,22 @@ export function decodeNativeSceneRequest(input: unknown): NativeSceneRequest {
     if (!/^[a-f0-9]{64}$/i.test(revision)) throw new TypeError('native-texture-version');
     return { kind, resource: text(r.resource, 1024), index: natural(r.index, 100_000), revision };
   }
-  if (kind === 'motion-open') {
+  if (kind === 'motion-open' || kind === 'skin-motion-open') {
     if (typeof r.project !== 'string' || !r.project.length || r.project.length > NATIVE_MOTION_PROJECT_MAX_BYTES) {
       throw new TypeError('native-motion-project');
     }
-    return { kind, project: r.project };
+    return kind === 'motion-open' ? { kind, project: r.project } : {
+      kind, project: r.project, lease: text(r.lease, 64), stamp: stamp(r.stamp),
+    };
   }
   const lease = text(r.lease, 64);
   switch (kind) {
+    case 'skin-motion-close': return { kind, lease, stamp: stamp(r.stamp) };
+    case 'skin-motion-seek': {
+      const time = number(r.time);
+      if (time < 0 || time > 36_000 || typeof r.placeRoot !== 'boolean') throw new TypeError('native-skin-time');
+      return { kind, lease, stamp: stamp(r.stamp), time, placeRoot: r.placeRoot };
+    }
     case 'skin-draft-export': return { kind, lease, stamp: stamp(r.stamp) };
     case 'skin-draft-apply': case 'skin-draft-review':
       return { kind, lease, stamp: stamp(r.stamp), draft: decodeNativeSkinDraft(r.draft), locked: lockedBones(r.locked) };

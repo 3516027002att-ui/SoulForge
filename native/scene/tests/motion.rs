@@ -1,6 +1,61 @@
 use soulforge_scene::*;
 use std::sync::Arc;
 
+#[test]
+fn same_reference_matches_physical_slots_not_array_order_and_checks_the_local_bind() {
+    let mut bones: Vec<_> = setup(2.0, "A").slots().collect();
+    bones[1].reference.rotation = [0.1, 0.2, 0.3, 0.9];
+    let original = Rig::new("A".into(), bones).unwrap();
+    let reverse = || {
+        let mut slots: Vec<_> = original.slots().collect();
+        slots.reverse();
+        slots[0].reference.rotation = slots[0].reference.rotation.map(|q| -q);
+        slots
+    };
+    assert!(original.same_reference(&Rig::new("A".into(), reverse()).unwrap()));
+    assert!(!original.same_reference(&Rig::new("other".into(), reverse()).unwrap()));
+    for field in 0..6 {
+        let mut altered = reverse();
+        match field {
+            0 => altered[0].parent = None,
+            1 => altered[0].reference.translation[0] += 1e-9,
+            2 => altered[0].reference.scale[2] += 1e-9,
+            3 => altered[0].reference.rotation[3] += 1e-7,
+            4 => altered[0].id = 999,
+            _ => {
+                altered.remove(0);
+            }
+        }
+        assert!(!original.same_reference(&Rig::new("A".into(), altered).unwrap()));
+    }
+}
+
+#[test]
+fn reused_scratch_never_mutates_a_retained_pose_or_exposes_partial_locals() {
+    let source = setup(2.0, "A");
+    let clip = clip(&source, RootTrack::Unknown);
+    let plan = plan(source, setup(5.0, "B"), RootPolicy::InPlace);
+    let mut scratch = MotionScratch::default();
+    let mut saved = Vec::new();
+    for i in 0..9 {
+        let sample = plan
+            .sample_with_scratch(&clip, i as f64 / 8.0, &mut scratch)
+            .unwrap();
+        let a = sample.source.world_point(20, [1.0, 0.0, 0.0]).unwrap();
+        let b = sample.target.world_point(20, [1.0, 0.0, 0.0]).unwrap();
+        saved.push((sample, a, b));
+    }
+    assert!(
+        plan.sample_with_scratch(&clip, f64::NAN, &mut scratch)
+            .is_err()
+    );
+    assert!(plan.target_locals(&scratch).is_err());
+    for (sample, a, b) in saved {
+        assert_eq!(sample.source.world_point(20, [1.0, 0.0, 0.0]).unwrap(), a);
+        assert_eq!(sample.target.world_point(20, [1.0, 0.0, 0.0]).unwrap(), b);
+    }
+}
+
 fn setup(source_length: f64, name: &str) -> Arc<Rig> {
     let mut child = LocalPose::IDENTITY;
     child.translation[0] = source_length;

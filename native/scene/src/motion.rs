@@ -1,7 +1,7 @@
 //! Deterministic source/target pose sampling. This reads explicit keyframes
 //! and root provenance; it is not an HKX/TAE decoder or writer.
 
-use crate::rig::{LocalPose, Pose, Rig, RigError, normalize_rotation};
+use crate::rig::{LocalPose, Pose, PoseScratch, Rig, RigError, normalize_rotation};
 use glam::{DQuat, DVec3};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -302,8 +302,12 @@ impl RetargetPlan {
         };
         let result = MotionSample {
             time,
-            source: self.source.pose_from_locals(&scratch.source)?,
-            target: self.target.pose_from_locals(&scratch.target)?,
+            source: self
+                .source
+                .pose_with_scratch(&scratch.source, &mut scratch.source_world)?,
+            target: self
+                .target
+                .pose_with_scratch(&scratch.target, &mut scratch.target_world)?,
             source_root,
             target_root,
             source_scale_changed,
@@ -359,6 +363,8 @@ impl RetargetPlan {
 pub struct MotionScratch {
     source: Vec<LocalPose>,
     target: Vec<LocalPose>,
+    source_world: PoseScratch,
+    target_world: PoseScratch,
     target_rig: Option<u64>,
 }
 

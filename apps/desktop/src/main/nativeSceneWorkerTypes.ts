@@ -108,6 +108,9 @@ export interface NativeSceneInstance {
   exportSkinDraft(stamp: NativeSceneStamp): NativeSkinDraft;
   reviewSkinDraft(stamp: NativeSceneStamp, draft: NativeSkinDraft, locked: number[]): NativeWeightReview[];
   applySkinDraft(stamp: NativeSceneStamp, draft: NativeSkinDraft, locked: number[]): NativeSceneState;
+  skinMotionOpen(stamp: NativeSceneStamp, project: unknown): NativeSceneState;
+  skinMotionSeek(stamp: NativeSceneStamp, time: number, placeRoot: boolean): NativeSceneState;
+  skinMotionClose(stamp: NativeSceneStamp): NativeSceneState;
   skinDraft(): NativeSkinChange[];
 }
 export interface NativeTextureInstance {

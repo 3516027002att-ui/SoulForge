@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import type {
   NativeSceneBounds, NativeSceneCamera, NativeSceneField, NativeSceneObject, NativeSceneReply,
-  NativeSceneRequest, NativeSceneState,
+  NativeSceneRequest, NativeSceneState, NativeSceneStamp,
 } from '@soulforge/shared';
 import { WorkbenchLayout } from '../workbench/WorkbenchLayout.js';
 import { NativeSceneCanvas, type NativeSceneDispatch } from './NativeSceneCanvas.js';
 import { NativeMapDraftExchange } from './NativeMapDraftExchange.js';
 import { NativeSkinControls } from './NativeSkinControls.js';
+import { NativeSkinMotion } from './NativeSkinMotion.js';
 import { NativeMaterialPreview } from './NativeMaterialPreview.js';
 import './NativeMapPanel.css';
 
@@ -26,7 +27,9 @@ const LABELS: Record<string, string> = {
   stale: '当前图像或原件已经换版，本次操作没有应用。',
   'draft-pending': '已有场景草稿。可返回原场景继续编辑，或确认放弃后打开新场景。',
   limit: '当前软件预览已达到工作上限。可缩小视野或返回原视口。',
-  'unsupported-field': '原件中没有可编辑的这个字段。',
+  'unsupported-field': '原件缺少所需字段或动作轨道。',
+  'incompatible-rig': '目标骨架与当前网格的版本、骨槽或参考姿势不一致。请使用本模型导出的目标骨架。',
+  'unknown-root': '该方案没有可核对的根位移。',
   'worker-failed': 'Rust 预览未接通或运行失败。未修改磁盘文件。',
 };
 const signal = (code: string) => LABELS[code] ?? LABELS['worker-failed']!;
@@ -60,6 +63,8 @@ export function NativeMapPanel({ invoke, resource, label, exit, mode = 'map' }: 
   const [state, setState] = useState<NativeSceneState>();
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
+  const [playing, setPlaying] = useState(false);
+  const [presented, setPresented] = useState<NativeSceneStamp>();
   const mutating = useRef(false);
   const [attempt, setAttempt] = useState(0);
   const [meshName, setMeshName] = useState('0');
@@ -72,12 +77,13 @@ export function NativeMapPanel({ invoke, resource, label, exit, mode = 'map' }: 
   const [draftText, setDraftText] = useState<string>();
   const [exchange, setExchange] = useState(false);
   const [input, setInput] = useState<Record<string, string>>({});
-  const fail = useCallback((code: string) => setMessage(signal(code)), []);
+  const fail = useCallback((code: string) => { setPlaying(false); setMessage(signal(code)); }, []);
 
   useEffect(() => {
     const here = ++generation.current;
     setOpened(undefined); setState(undefined); setPending(undefined); setConfirmDiscard(false);
     setPage(0); setRows([]); setDraftText(undefined); setInput({}); setExchange(false);
+    setPlaying(false); setPresented(undefined);
     setMessage('正在打开 Rust 场景…');
     const intent: NativeSceneRequest = mode === 'model' ? { kind: 'open-model', resource, mesh } : { kind: 'open-map', resource };
     void send(intent).then(reply => {
@@ -109,8 +115,9 @@ export function NativeMapPanel({ invoke, resource, label, exit, mode = 'map' }: 
     return () => { gone = true; };
   }, [opened, page, send, fail]);
 
-  async function mutate(request: NativeSceneRequest): Promise<boolean> {
+  const mutate = useCallback(async (request: NativeSceneRequest): Promise<boolean> => {
     if (mutating.current) return false;
+    if (request.kind !== 'skin-motion-seek') setPlaying(false);
     const here = generation.current;
     mutating.current = true; setBusy(true);
     try {
@@ -124,7 +131,7 @@ export function NativeMapPanel({ invoke, resource, label, exit, mode = 'map' }: 
     } finally {
       mutating.current = false; setBusy(false);
     }
-  }
+  }, [fail, send]);
 
   function selected(): NativeSceneObject | undefined { return state?.selected; }
   async function loadSelectedSurface(): Promise<void> {
@@ -225,6 +232,7 @@ export function NativeMapPanel({ invoke, resource, label, exit, mode = 'map' }: 
   const zoom = (ratio: number) => setCamera(value => ({ ...value, pixelsPerUnit: Math.max(1e-9, Math.min(1e7, value.pixelsPerUnit * ratio)) }));
   const current = selected();
   const currentId = current ? physicalKey(current) : undefined;
+  const visibleBounds = state?.skinBounds ?? opened?.bounds;
 
   return <WorkbenchLayout label={mode === 'model' ? 'Rust 网格检查' : 'Rust 地图摆放工作台'} className="native-map-workbench"
     toolbar={<div className="native-map-toolbar">
@@ -283,7 +291,7 @@ export function NativeMapPanel({ invoke, resource, label, exit, mode = 'map' }: 
         id: 'native-map-view', title: '场景', minWidth: 260,
         children: <div className="native-map-view">
           <div className="native-map-toolbar">
-            <button type="button" className="button" onClick={() => setCamera(fit(opened?.bounds))}>全图</button>
+            <button type="button" className="button" onClick={() => setCamera(fit(visibleBounds))}>全图</button>
             <button type="button" className="button" disabled={!current} onClick={focus}>聚焦选中</button>
             <button type="button" className="button" onClick={() => orbit(-0.2)}>左转</button>
             <button type="button" className="button" onClick={() => orbit(0.2)}>右转</button>
@@ -291,9 +299,13 @@ export function NativeMapPanel({ invoke, resource, label, exit, mode = 'map' }: 
             <button type="button" className="button" onClick={() => zoom(0.8)}>缩小</button>
           </div>
           {opened && state && <NativeSceneCanvas key={opened.lease} send={send} lease={opened.lease} camera={camera}
-            serial={state.stamp.serial} whenFit={() => setCamera(fit(opened.bounds))} whenFocus={focus}
+            serial={state.stamp.serial} whenFit={() => setCamera(fit(visibleBounds))}
+            {...(state.skinAvailable ? { whenPresented: setPresented, whenInteract: () => setPlaying(false) } : {})} whenFocus={focus}
             whenOrbit={orbit} whenZoom={zoom} whenError={fail}
             whenPick={(frame, sequence, x, y) => { void mutate({ kind: 'pick', lease: opened.lease, frame, sequence, x, y }); }} />}
+          {mode === 'model' && opened && state?.skinAvailable && <NativeSkinMotion key={'motion:' + opened.lease}
+            lease={opened.lease} state={state} busy={busy} playing={playing} setPlaying={setPlaying}
+            presented={presented} mutate={mutate} />}
         </div>,
       },
       {
@@ -337,7 +349,7 @@ export function NativeMapPanel({ invoke, resource, label, exit, mode = 'map' }: 
           {state?.pickedSurface && <p>
             {state.pickedSurface.mapIdentity && <>网格 {state.pickedSurface.mapIdentity.mesh} · 原材质槽 {state.pickedSurface.mapIdentity.materialSlot} · </>}面集 {state.pickedSurface.faceSet} · 原索引起点 {state.pickedSurface.primitiveStart}
           </p>}
-          {mode === 'model' && opened && state && <NativeSkinControls key={'skin:' + opened.lease} lease={opened.lease} state={state} exchange={exchange}
+          {mode === 'model' && opened && state && <NativeSkinControls key={'skin:' + opened.lease} lease={opened.lease} state={state} exchange={exchange} playing={playing}
             busy={busy} send={send} mutate={mutate} fail={fail} />}
           {mode === 'model' && opened && state && <NativeMaterialPreview key={opened.lease}
             lease={opened.lease} state={state} busy={busy} mutate={mutate} fail={fail} />}

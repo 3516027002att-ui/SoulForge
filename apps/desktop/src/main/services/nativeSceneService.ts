@@ -345,6 +345,9 @@ export function createNativeSceneService(options: NativeSceneServiceOptions) {
         case 'SCENE_Stale': case 'SCENE_Conflict':
           return reject('stale');
         case 'SCENE_Capacity': return reject('limit');
+        case 'SCENE_IncompatibleRig': return reject('incompatible-rig');
+        case 'SCENE_RootUnknown': return reject('unknown-root');
+        case 'SCENE_UnverifiedTrack': return reject('unsupported-field');
         case 'SCENE_Busy': return reject('busy');
         case 'SCENE_UnsupportedField': case 'SCENE_UnsupportedWeights': case 'SCENE_LockedInfluence':
         case 'SCENE_Unsupported': case 'SCENE_UnsupportedDds': case 'SCENE_IncompleteDds': case 'SCENE_InvalidMaterialPreview':

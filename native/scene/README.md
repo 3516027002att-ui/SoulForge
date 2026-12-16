@@ -29,6 +29,44 @@ original vertices. Transfer encoded units between active lanes, lock bones, or
 rotate a receiving bone to check deformation. Returning to the reference pose
 keeps weight edits. Unsupported skins remain static.
 
+## Preview a motion on the mesh
+
+1. Open the target FLVER mesh as above and choose **导出目标骨架**.
+2. In the action workbench, capture the selected source animation, load that
+   target skeleton and specify source and target slots plus their axis rotations.
+   Use **预览映射** to check the mapping. Choose **下载网格与 CLI 动作方案**.
+3. In the target mesh, load the full JSON with **动作方案**. Play, pause or
+   drag the time slider. A known target root can be applied separately. A
+   missing root stays unknown. Use **全图** to fit the current deformed bounds.
+   Pause playback to pick a triangle or change weights. **卸下动作** restores
+   the exact bind positions and retains the weight draft and its undo history.
+
+The same JSON (up to 4 MiB of UTF-8) is accepted by
+`node tools/soulforge-cli/sfcli.mjs scene retarget project.json`. The mesh
+checks the rig revision, physical slots, hierarchy and reference transforms
+before replacing the active motion. A different file with matching bone names
+is insufficient. Motion playback and root offsets affect only the preview.
+
+## Reproduce synthetic motion measurements
+
+Run `cargo run --release --locked --manifest-path native/scene/Cargo.toml --example motion_cost`
+for the sampler and four-lane skin kernel. For the adapter and worker, run
+`npm run scene:build`, build the desktop bundles with Electron Vite, then run
+`node scripts/bench-native-scene.mjs` at the repository root. Compare builds
+on the same machine with an idle CPU. Both probes warm up first, print sample
+percentiles and report output checksums. The Node probe checks matching pixels
+between direct and worker calls. Its MessageChannel measurements isolate
+structured cloning and ownership transfer within Node. They exclude Electron
+IPC, display refresh and GPU work.
+
+Sampling uses hierarchy order and binary search within each keyed track.
+The world buffers are reused only after their immutable poses expire. Keeping
+additional snapshots can require additional storage. Dense FLVER vertices
+address a compact bone palette directly. Each mesh pass evaluates up to four
+influences per vertex and stages finite f32 positions and bounds before a
+swap. Playback issues one seek at a time after the previous frame is painted
+and acknowledged. A slow renderer skips intermediate times.
+
 ## Draft exchange
 
 Use **草稿交换** to export JSON and review a draft on another session with the

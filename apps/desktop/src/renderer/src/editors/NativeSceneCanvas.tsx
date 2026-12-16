@@ -14,6 +14,8 @@ interface Props {
   whenZoom(scale: number): void;
   whenPick(frame: NativeSceneFrameStamp, sequence: string, x: number, y: number): void;
   whenError(code: string): void;
+  whenPresented?(stamp: NativeSceneFrameStamp['state'] | undefined): void;
+  whenInteract?(): void;
 }
 
 function pixels(element: HTMLCanvasElement): { width: number; height: number; cssWidth: number; cssHeight: number } | undefined {
@@ -30,7 +32,7 @@ const DRAG_THRESHOLD = 4; // CSS pixels
 const RADIANS_PER_PIXEL = 0.008;
 
 export function NativeSceneCanvas(props: Props): ReactElement {
-  const { send, lease, camera, serial, whenError } = props;
+  const { send, lease, camera, serial, whenError, whenPresented } = props;
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const controlsId = useId();
   const layoutId = useRef(0);
@@ -80,6 +82,7 @@ export function NativeSceneCanvas(props: Props): ReactElement {
     let stopped = false;
     const request = ++requested.current;
     displayed.current = undefined;
+    whenPresented?.(undefined);
     function renderLatest(): void {
       const next = waiting.current;
       if (rendering.current || !next) return;
@@ -116,6 +119,7 @@ export function NativeSceneCanvas(props: Props): ReactElement {
         if (!accepted.ok) { whenError(accepted.code); return; }
         if (accepted.kind === 'presented') {
           displayed.current = { stamp: reply.frame, cssWidth: layout.cssWidth, cssHeight: layout.cssHeight };
+          whenPresented?.(reply.frame.state);
         }
       } catch {
         if (stillCurrent()) whenError('worker-failed');
@@ -132,10 +136,11 @@ export function NativeSceneCanvas(props: Props): ReactElement {
       cancelAnimationFrame(animation);
       if (waiting.current === render) waiting.current = undefined;
     };
-  }, [camera, layout, lease, send, serial, whenError]);
+  }, [camera, layout, lease, send, serial, whenError, whenPresented]);
 
   function begin(event: PointerEvent<HTMLCanvasElement>): void {
     if (!event.isPrimary || event.button !== 0 || gesture.current) return;
+    props.whenInteract?.();
     const target = event.currentTarget;
     target.focus({ preventScroll: true });
     target.setPointerCapture(event.pointerId);

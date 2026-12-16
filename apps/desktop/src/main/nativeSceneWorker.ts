@@ -36,6 +36,17 @@ function toNativeSurface(surface: NativeSceneSurface): NativeSceneSurface {
   };
 }
 
+// Both consumers use the same byte limit and native project schema. Keep
+// parsed tracks inside the worker and reuse the bound sampler on every seek.
+function withMotion<T>(text: string, accept: (project: unknown) => T): T {
+  if (Buffer.byteLength(text) > NATIVE_MOTION_PROJECT_MAX_BYTES) throw new Error('SCENE_Capacity');
+  try { return accept(JSON.parse(text)); }
+  catch (error) {
+    if (error instanceof Error && /^SCENE_[A-Za-z]+$/.test(error.message)) throw error;
+    throw new Error('SCENE_MotionSchema');
+  }
+}
+
 function dispatch(command: NativeSceneWorkerCommand): NativeSceneWorkerValue {
   if (command.kind === 'texture-initialize') {
     const { dds, mipCount } = command;
@@ -53,19 +64,12 @@ function dispatch(command: NativeSceneWorkerCommand): NativeSceneWorkerValue {
     return { kind: 'texture-dds', dds: texture.exportDds(command.stamp) };
   }
   if (command.kind === 'motion-initialize') {
-    if (Buffer.byteLength(command.project) > NATIVE_MOTION_PROJECT_MAX_BYTES) throw new Error('SCENE_Capacity');
-    let project: unknown;
-    try { project = JSON.parse(command.project); }
-    catch { throw new Error('SCENE_MotionSchema'); }
-    try {
+    return withMotion<NativeSceneWorkerValue>(command.project, project => {
       const candidate = new binding.NativeMotion(project);
       const result = candidate.sample([0]);
       motion = candidate;
       return { kind: 'motion', result };
-    } catch (error) {
-      if (error instanceof Error && /^SCENE_[A-Za-z]+$/.test(error.message)) throw error;
-      throw new Error('SCENE_MotionSchema');
-    }
+    });
   }
   if (command.kind === 'motion-sample') {
     if (!motion) throw new Error('SCENE_Closed');
@@ -116,6 +120,12 @@ function dispatch(command: NativeSceneWorkerCommand): NativeSceneWorkerValue {
     case 'pick': return { kind: 'state', state: scene.pick(command.frame, command.sequence, command.x, command.y) };
     case 'select': return { kind: 'state', state: scene.select(command.stamp, command.key ?? undefined) };
     case 'set': return { kind: 'state', state: scene.set(command.stamp, command.key, command.field, command.value) };
+    case 'skin-motion-open': {
+      const active = scene;
+      return { kind: 'state', state: withMotion(command.project, project => active.skinMotionOpen(command.stamp, project)) };
+    }
+    case 'skin-motion-seek': return { kind: 'state', state: scene.skinMotionSeek(command.stamp, command.time, command.placeRoot) };
+    case 'skin-motion-close': return { kind: 'state', state: scene.skinMotionClose(command.stamp) };
     case 'skin-draft-export': return { kind: 'skin-draft', draft: decodeNativeSkinDraft(scene.exportSkinDraft(command.stamp)) };
     case 'skin-draft-review': return { kind: 'skin-draft-review',
       current: scene.reviewSkinDraft(command.stamp, command.draft, command.locked) };

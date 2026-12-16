@@ -34,6 +34,7 @@ pub struct Triangle {
     pub source_primitive: u32,
 }
 
+#[derive(Clone)]
 pub struct Mesh {
     positions: Box<[[f32; 3]]>,
     triangles: Arc<[Triangle]>,
@@ -58,6 +59,14 @@ impl Mesh {
             positions: positions.into(),
             triangles: Arc::clone(&self.triangles),
         })
+    }
+
+    // Only the validated dense skin projection can exchange positions. The
+    // shared primitive table and any already presented pixel map stay immutable.
+    pub(crate) fn swap_validated_positions(&mut self, staging: &mut Vec<[f32; 3]>) {
+        debug_assert_eq!(staging.len(), self.positions.len());
+        let next = std::mem::take(staging).into_boxed_slice();
+        *staging = std::mem::replace(&mut self.positions, next).into_vec();
     }
 
     pub fn source_vertices(&self, primitive: u32) -> Option<[u32; 3]> {

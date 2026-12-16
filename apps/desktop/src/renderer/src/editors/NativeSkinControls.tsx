@@ -13,7 +13,9 @@ async function exportSkeleton(
       return;
     }
     const file = { kind: 'soulforge-target-rig', schema: 1, target: reply.rig };
-    const url = URL.createObjectURL(new Blob([JSON.stringify(file, null, 2) + '\n'], { type: 'application/json' }));
+    const blob = new Blob([JSON.stringify(file)], { type: 'application/json' });
+    if (blob.size > 1024 * 1024) { fail('limit'); return; }
+    const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
     anchor.href = url;
     anchor.download = 'SoulForge-目标骨架.json';
@@ -27,6 +29,7 @@ export function NativeSkinControls(props: {
   state: NativeSceneState;
   busy: boolean;
   exchange: boolean;
+  playing: boolean;
   send: NativeSceneDispatch;
   mutate(request: NativeSceneRequest): Promise<boolean>;
   fail(code: string): void;
@@ -50,7 +53,7 @@ export function NativeSkinControls(props: {
 
   const slot = vertices?.[chosen];
   useEffect(() => {
-    if (!state.skinAvailable || slot === undefined) return;
+    if (props.playing || !state.skinAvailable || slot === undefined) return;
     let gone = false;
     void send({ kind: 'skin-vertex', lease, stamp: state.stamp, slot }).then(result => {
       if (gone) return;
@@ -58,9 +61,10 @@ export function NativeSkinControls(props: {
       else if (!result.ok) fail(result.code);
     }).catch(() => { if (!gone) fail('worker-failed'); });
     return () => { gone = true; };
-  }, [fail, lease, send, signature, slot, state.skinAvailable, state.stamp]);
+  }, [fail, lease, props.playing, send, signature, slot, state.skinAvailable, state.stamp]);
 
   if (!state.skinAvailable) return <p>此网格没有可核对的原权重与绑定姿势，只显示静态网格</p>;
+  if (props.playing) return <p>暂停后可检查顶点与编辑权重。</p>;
   const tools = <>
     {props.exchange && <NativeSkinDraftExchange key={[lease, state.stamp.scene, state.stamp.serial, ...locked].join(':')}
       lease={lease} state={state} locked={locked} busy={props.busy} send={send} mutate={props.mutate} fail={fail} />}
