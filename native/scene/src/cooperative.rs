@@ -1,5 +1,6 @@
 //! A strictly in-process offline rehearsal receiver. It owns a disposable
-//! copy of the already-open source. No OS process, transport or file API.
+//! copy-on-edit projection of the already-open source.
+//! No OS process, transport or file API.
 use crate::document::next_scene_id;
 use crate::{Change, Family, Field, ObjectKey, Scene, Source, StateStamp, Transform};
 use std::collections::{HashMap, HashSet};
@@ -43,9 +44,9 @@ impl FrozenMapDraft {
     }
 }
 
-pub struct OfflineSandbox {
+pub struct OfflineSandbox<'a> {
     instance: u64,
-    source: Source,
+    source: &'a Scene,
     edit: StateStamp,
     transforms: HashMap<ObjectKey, Transform>,
     generation: u64,
@@ -65,19 +66,16 @@ pub struct RehearsalEvidence {
     pub restored_readback: usize,
 }
 
-impl OfflineSandbox {
-    pub fn from_scene(scene: &Scene, expected: StateStamp) -> Result<Self, RehearsalError> {
+impl<'a> OfflineSandbox<'a> {
+    pub fn from_scene(scene: &'a Scene, expected: StateStamp) -> Result<Self, RehearsalError> {
         scene
             .validate(expected)
             .map_err(|_| RehearsalError::Stale)?;
         Ok(Self {
             instance: next_scene_id().map_err(|_| RehearsalError::Capacity)?,
-            source: scene.source().clone(),
+            source: scene,
             edit: expected,
-            transforms: scene
-                .objects()
-                .map(|(source, _)| (source.key, source.transform))
-                .collect(),
+            transforms: HashMap::new(),
             generation: 0,
             applied: None,
             consumed: false,
@@ -85,13 +83,18 @@ impl OfflineSandbox {
     }
 
     pub fn sample_bits(&self, object: ObjectKey, field: Field) -> Option<u32> {
-        self.transforms.get(&object)?.get(field).map(f32::to_bits)
+        self.transforms
+            .get(&object)
+            .copied()
+            .or_else(|| self.source.original_transform(object))?
+            .get(field)
+            .map(f32::to_bits)
     }
 
-    /// All comparisons finish before any field is applied. No auto-replay;
-    /// a fresh rehearsal creates a fresh disposable sandbox.
+    /// Stage only edited objects; publish nothing until all fields compare.
+    /// No auto-replay: a fresh rehearsal creates a fresh disposable sandbox.
     pub fn apply(&mut self, draft: &FrozenMapDraft) -> Result<SandboxReceipt, RehearsalError> {
-        if self.consumed || draft.source != self.source || draft.edit != self.edit {
+        if self.consumed || &draft.source != self.source.source() || draft.edit != self.edit {
             return Err(RehearsalError::Stale);
         }
         if draft.changes.is_empty() {
@@ -101,6 +104,7 @@ impl OfflineSandbox {
             return Err(RehearsalError::Capacity);
         }
         let mut unique = HashSet::with_capacity(draft.changes.len());
+        let mut staged = HashMap::new();
         for change in &draft.changes {
             if !matches!(change.key.family, Family::Part | Family::Region) {
                 return Err(RehearsalError::Unsupported);
@@ -111,16 +115,20 @@ impl OfflineSandbox {
             if !unique.insert((change.key, change.field)) {
                 return Err(RehearsalError::DuplicateField);
             }
-            if self.sample_bits(change.key, change.field) != Some(change.before) {
+            let transform = match staged.entry(change.key) {
+                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
+                    self.source
+                        .original_transform(change.key)
+                        .ok_or(RehearsalError::Conflict)?,
+                ),
+            };
+            if transform.get(change.field).map(f32::to_bits) != Some(change.before) {
                 return Err(RehearsalError::Conflict);
             }
+            transform.set(change.field, f32::from_bits(change.after));
         }
-        for change in &draft.changes {
-            self.transforms
-                .get_mut(&change.key)
-                .expect("validated object")
-                .set(change.field, f32::from_bits(change.after));
-        }
+        self.transforms = staged;
         self.consumed = true;
         self.applied = Some(draft.changes.clone());
         self.generation = 1;
@@ -178,4 +186,58 @@ pub fn rehearse_map_draft(
         applied_readback,
         restored_readback,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Axis, SceneObject, SourceLayer};
+
+    #[test]
+    fn sandbox_materializes_only_edited_objects_and_reads_untouched_originals() {
+        let key = |offset| ObjectKey {
+            family: Family::Part,
+            offset,
+        };
+        let x = Field::Position(Axis::X);
+        let mut scene = Scene::open(
+            Source {
+                mount: "test".into(),
+                resource: "map".into(),
+                revision: "v1".into(),
+                outer_revision: None,
+                layer: SourceLayer::Overlay,
+            },
+            (1..=8192)
+                .map(|offset| SceneObject {
+                    key: key(offset),
+                    label: String::new(),
+                    transform: Transform {
+                        position: [-0.0, 1.0, 2.0],
+                        rotation_degrees: None,
+                        scale: None,
+                    },
+                })
+                .collect(),
+        )
+        .unwrap();
+        scene.set(scene.stamp(), key(1), x, 0.0).unwrap();
+        scene
+            .set(scene.stamp(), key(1), Field::Position(Axis::Y), 3.0)
+            .unwrap();
+        let draft = FrozenMapDraft::capture(&scene, scene.stamp()).unwrap();
+        let mut sandbox = OfflineSandbox::from_scene(&scene, scene.stamp()).unwrap();
+        assert_eq!(sandbox.transforms.len(), 0);
+        assert_eq!(sandbox.sample_bits(key(1), x), Some((-0.0f32).to_bits()));
+        let receipt = sandbox.apply(&draft).unwrap();
+        assert_eq!(sandbox.transforms.len(), 1);
+        assert_eq!(sandbox.sample_bits(key(1), x), Some(0.0f32.to_bits()));
+        assert_eq!(sandbox.sample_bits(key(8192), x), Some((-0.0f32).to_bits()));
+        sandbox.revert(receipt).unwrap();
+        assert_eq!(sandbox.sample_bits(key(1), x), Some((-0.0f32).to_bits()));
+        assert_eq!(
+            scene.transform(key(1)).unwrap().get(x).unwrap().to_bits(),
+            0.0f32.to_bits()
+        );
+    }
 }

@@ -108,6 +108,14 @@ impl Scene {
             .map(|item| item.transform)
     }
 
+    pub(crate) fn original_transform(&self, key: ObjectKey) -> Option<Transform> {
+        let item = self
+            .projection
+            .objects
+            .get(*self.projection.by_key.get(&key)?)?;
+        Some(item.source.transform)
+    }
+
     pub fn object(&self, key: ObjectKey) -> Option<SceneObject> {
         let item = self
             .projection
