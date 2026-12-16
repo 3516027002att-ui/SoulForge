@@ -62,6 +62,7 @@ pub struct NativeSurfaceHit {
     pub primitive_start: u32,
     pub frame_draw: u32,
     pub vertices: Vec<u32>,
+    pub map_identity: Option<NativeMapSurfaceSource>,
 }
 
 #[napi(object)]
@@ -128,9 +129,14 @@ pub struct NativeMapSurfaceSource {
     pub face_set: u32,
 }
 
+#[napi(object)]
+pub struct NativeMapChunk {
+    pub surface: NativeSurface,
+    pub source: NativeMapSurfaceSource,
+}
 struct MountedSurface {
-    index: usize,
-    marker: DrawItem,
+    markers: Vec<DrawItem>,
+    by_draw: Vec<Option<NativeMapSurfaceSource>>,
     source: NativeMapSurfaceSource,
 }
 
@@ -503,69 +509,132 @@ impl NativeScene {
         input: NativeSurface,
         source: NativeMapSurfaceSource,
     ) -> Result<NativeState> {
+        self.install_map_model(
+            stamp,
+            vec![NativeMapChunk {
+                surface: input,
+                source,
+            }],
+            vec![],
+        )
+    }
+
+    #[napi]
+    pub fn install_map_model(
+        &mut self,
+        stamp: NativeStamp,
+        chunks: Vec<NativeMapChunk>,
+        peers: Vec<NativeKey>,
+    ) -> Result<NativeState> {
         let stamp = stamp.try_into()?;
         self.assert_current(stamp)?;
-        let key = ObjectKey::try_from(input.key)?;
+        if chunks.is_empty() || chunks.len() > 128 || peers.len() > 23 {
+            return Err(invalid("Capacity"));
+        }
+        let original = chunks[0].source.clone();
+        let key = ObjectKey::try_from(original.part.clone())?;
         if self.surface_ordinals.is_some()
             || key.family != soulforge_scene::Family::Part
-            || ObjectKey::try_from(source.part.clone())? != key
             || self.scene.selection() != Some(key)
-            || source.face_set != input.face_set
-            || source.resource.is_empty()
-            || source.resource.len() > 1024
-            || source.revision.len() != 64
-            || !source.revision.bytes().all(|ch| ch.is_ascii_hexdigit())
-            || source.binder_entry.is_some() != source.outer_revision.is_some()
-            || source
+            || number_id(&original.model_offset)? == 0
+            || original.resource.is_empty()
+            || original.resource.len() > 1024
+            || original.revision.len() != 64
+            || !original.revision.bytes().all(|v| v.is_ascii_hexdigit())
+            || original
                 .outer_revision
                 .as_ref()
-                .is_some_and(|rev| rev.len() != 64 || !rev.bytes().all(|ch| ch.is_ascii_hexdigit()))
-            || number_id(&source.model_offset)? == 0
-            || input.skin.is_some()
-            || input.uv_sets.is_some()
-            || input.material_source.is_some()
+                .is_some_and(|rev| rev.len() != 64 || !rev.bytes().all(|v| v.is_ascii_hexdigit()))
+            || original.binder_entry.is_some() != original.outer_revision.is_some()
         {
             return Err(invalid("InvalidMapSurface"));
         }
-        let placed = self
-            .scene
-            .transform(key)
-            .ok_or_else(|| invalid("MissingObject"))?;
-        if placed.rotation_degrees.is_none() || placed.scale.is_none() {
-            return Err(invalid("UnsupportedField"));
+        let mut keys = std::collections::HashSet::from([key]);
+        for peer in peers {
+            let part = ObjectKey::try_from(peer)?;
+            if part.family != soulforge_scene::Family::Part || !keys.insert(part) {
+                return Err(invalid("InvalidMapSurface"));
+            }
         }
-        let index = self
-            .draws
-            .iter()
-            .position(|draw| draw.key == key)
-            .ok_or_else(|| invalid("MissingObject"))?;
-        let mesh = Arc::new(decode_surface(
-            input.positions,
-            input.indices,
-            input.source_primitives,
-            input.index_bytes,
-        )?);
-        let color = <[u32; 3]>::try_from(input.color).map_err(|_| invalid("InvalidColor"))?;
-        if color.into_iter().any(|channel| channel > 255) {
-            return Err(invalid("InvalidColor"));
+        for &part in &keys {
+            let placed = self
+                .scene
+                .transform(part)
+                .ok_or_else(|| invalid("MissingObject"))?;
+            if placed.rotation_degrees.is_none() || placed.scale.is_none() {
+                return Err(invalid("UnsupportedField"));
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut geometry = Vec::with_capacity(chunks.len());
+        for NativeMapChunk {
+            surface: item,
+            source,
+        } in chunks
+        {
+            if ObjectKey::try_from(item.key)? != key
+                || ObjectKey::try_from(source.part.clone())? != key
+                || source.model_offset != original.model_offset
+                || source.resource != original.resource
+                || source.revision != original.revision
+                || source.outer_revision != original.outer_revision
+                || source.binder_entry != original.binder_entry
+                || source.face_set != item.face_set
+                || item.skin.is_some()
+                || item.uv_sets.is_some()
+                || item.material_source.is_some()
+                || !seen.insert((source.mesh, source.face_set))
+            {
+                return Err(invalid("InvalidMapSurface"));
+            }
+            let mesh = Arc::new(decode_surface(
+                item.positions,
+                item.indices,
+                item.source_primitives,
+                item.index_bytes,
+            )?);
+            let color = <[u32; 3]>::try_from(item.color).map_err(|_| invalid("InvalidColor"))?;
+            if color.iter().any(|v| *v > 255) {
+                return Err(invalid("InvalidColor"));
+            }
+            geometry.push((mesh, color.map(|v| v as u8), source));
         }
         self.scene.revise_projection(stamp).map_err(rejected)?;
-        if let Some(previous) = self.map_surface.take() {
-            self.draws[previous.index] = previous.marker;
+        let markers = self
+            .map_surface
+            .take()
+            .map(|m| m.markers)
+            .unwrap_or_else(|| std::mem::take(&mut self.draws));
+        let mut draws = Vec::new();
+        let mut by_draw = Vec::new();
+        for marker in &markers {
+            if keys.contains(&marker.key) {
+                for (mesh, color, source) in &geometry {
+                    let mut source = source.clone();
+                    source.part = marker.key.into();
+                    draws.push(DrawItem {
+                        key: marker.key,
+                        mesh: Arc::clone(mesh),
+                        role: DrawRole::Surface,
+                        color: *color,
+                    });
+                    by_draw.push(Some(source));
+                }
+            } else {
+                draws.push(DrawItem {
+                    key: marker.key,
+                    mesh: Arc::clone(&marker.mesh),
+                    role: marker.role,
+                    color: marker.color,
+                });
+                by_draw.push(None);
+            }
         }
-        let marker = std::mem::replace(
-            &mut self.draws[index],
-            DrawItem {
-                key,
-                mesh,
-                role: DrawRole::Surface,
-                color: color.map(|value| value as u8),
-            },
-        );
+        self.draws = draws;
         self.map_surface = Some(MountedSurface {
-            index,
-            marker,
-            source,
+            markers,
+            by_draw,
+            source: original,
         });
         self.picked_surface = None;
         Ok(self.state())
@@ -682,8 +751,9 @@ impl NativeScene {
                 .or_else(|| {
                     self.map_surface
                         .as_ref()
-                        .filter(|item| item.index == hit.draw as usize)
-                        .map(|item| item.source.face_set)
+                        .and_then(|item| item.by_draw.get(hit.draw as usize))
+                        .and_then(|source| source.as_ref())
+                        .map(|source| source.face_set)
                 })?;
             let vertices = self
                 .draws
@@ -695,6 +765,12 @@ impl NativeScene {
                 face_set,
                 frame_draw: hit.draw,
                 vertices: vertices.into(),
+                map_identity: self
+                    .map_surface
+                    .as_ref()
+                    .and_then(|m| m.by_draw.get(hit.draw as usize))
+                    .cloned()
+                    .flatten(),
             })
         });
         Ok(self.state())

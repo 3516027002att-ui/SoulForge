@@ -25,8 +25,9 @@ export interface NativeSceneState {
   selected?: NativeSceneObject;
   dirty: boolean;
   skinAvailable?: boolean;
-  pickedSurface?: { faceSet: number; primitiveStart: number; frameDraw: number; vertices: number[] };
+  pickedSurface?: { faceSet: number; primitiveStart: number; frameDraw: number; vertices: number[]; mapIdentity?: NativeMapSurfaceSource };
   mapSurface?: NativeMapSurfaceSource;
+  mapModelStatus?: NativeMapModelStatus;
   materialSource?: NativeMaterialSource;
   uvSets?: number;
   materialPreview?: { uv: number; mip: number; wrap: 'clamp' | 'repeat' };
@@ -35,6 +36,9 @@ export interface NativeMaterialSource {
   slot: number; name: string; shader: string; textures: Array<{ slot: number; role: string; name: string }>;
 }
 export interface NativeMaterialInput { dds: Uint8Array; uv: number; mip: number; wrap: 'clamp' | 'repeat' }
+export interface NativeMapModelStatus {
+  chunks: number; instances: number; omittedInstances: number; empty: number; unsupported: number; variants: number; budget: number;
+}
 export interface NativeMapSurfaceSource {
   part: NativeSceneKey; modelOffset: string; resource: string; revision: string;
   outerRevision?: string; binderEntry?: number; mesh: number; materialSlot: number; faceSet: number;
@@ -197,6 +201,7 @@ export type NativeSceneReply =
   | { ok: true; kind: 'motion-opened'; lease: string; result: NativeMotionResult }
   | { ok: true; kind: 'motion-sampled'; lease: string; result: NativeMotionResult }
   | { ok: true; kind: 'motion-closed' }
+  | { ok: true; kind: 'map-model-empty'; status: NativeMapModelStatus }
   | { ok: true; kind: 'texture-opened'; lease: string; frame: NativeTextureFrame; source: NativeTextureSource }
   | { ok: true; kind: 'texture-frame'; frame: NativeTextureFrame }
   | { ok: true; kind: 'texture-dds'; dds: Uint8Array; source: NativeTextureSource }

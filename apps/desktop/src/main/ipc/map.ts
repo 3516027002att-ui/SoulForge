@@ -278,7 +278,7 @@ export function registerMapIpcHandlers(deps: MapIpcDeps): void {
         command: asset.kind === 'flver' ? 'read-flver-mesh' : 'read-map-part-flver-preview',
         filePath: asset.file.absolutePath, allowedRoots: roots.allowedRoots, timeoutMs: 120_000, signal,
         ...(session.layers.baseRoot ? { oodleRuntimeRoot: session.layers.baseRoot } : {}),
-        commandOptions: { modelName: asset.stem, meshIndex: 0, maxVertices: 100_000,
+        commandOptions: { modelName: asset.stem, nativeMapModel: true, meshIndex: 0, maxVertices: 100_000,
           maxIndices: 300_000, nativeSceneProjectionOnly: true },
       });
       const current = deps.indexedFiles.filter(file => file.sourceUri === asset.file.sourceUri);

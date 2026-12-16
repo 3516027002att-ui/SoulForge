@@ -426,11 +426,15 @@ internal sealed class FlverNativeDocument
     /// Returns the same native display FaceSet chosen by the existing
     /// GetMeshIndicesBase64 path without decoding any vertex/index payload.
     /// </summary>
-    internal FlverMeshGeometryDescriptor? GetMeshGeometryDescriptor(int meshIndex)
+    internal FlverMeshGeometryDescriptor? GetMeshGeometryDescriptor(int meshIndex, int? original = null)
     {
         if (meshIndex < 0 || meshIndex >= Meshes.Count) return null;
         var mesh = Meshes[meshIndex];
-        var selection = SelectDisplayFaceSet(meshIndex, mesh);
+        if (original is int slot && (!mesh.FaceSetIndices.Contains(slot) || slot < 0 ||
+            slot >= _faceSets.Count || !IsFaceSetIndexDecodable(_faceSets[slot]))) return null;
+        var selection = original is int face
+            ? new FaceSetSelection(FaceSetSelectionFailure.None, _faceSets[face], face, "exact")
+            : SelectDisplayFaceSet(meshIndex, mesh);
         if (selection.Failure == FaceSetSelectionFailure.NoCandidate) return null;
         if (selection.Failure == FaceSetSelectionFailure.NotDecodable)
             throw new InvalidDataException(selection.Diagnostic!);
@@ -893,9 +897,9 @@ internal sealed class FlverNativeDocument
     }
 
     /// <summary>提取网格顶点位置（float[3] 每顶点）为 base64。stride 与 position 偏移取自真实 layout。</summary>
-    public string? GetMeshPositionsBase64(int meshIndex, int maxVertices = 10_000, bool allowTruncation = false)
+    public string? GetMeshPositionsBase64(int meshIndex, int maxVertices = 10_000, bool allowTruncation = false, int? original = null)
     {
-        var descriptor = GetMeshGeometryDescriptor(meshIndex);
+        var descriptor = GetMeshGeometryDescriptor(meshIndex, original);
         if (descriptor is null || descriptor.DataPlan.Position is null || descriptor.SourceVertexCount <= 0)
             return null;
         if (!allowTruncation && descriptor.SourceVertexCount > maxVertices) return null;
@@ -1751,9 +1755,9 @@ internal sealed class FlverNativeDocument
     /// 优先 reference order 中第一个 Flags==0；不存在时只评估第一项，且其必须是当前 parser
     /// 可完整解码的非 EdgeCompressed 面集，否则 fail closed。CullBackfaces 保留在 record。
     /// </summary>
-    public string? GetMeshIndicesBase64(int meshIndex, int maxIndices = 30_000, bool allowTruncation = false, List<int>? nativePrimitiveStarts = null)
+    public string? GetMeshIndicesBase64(int meshIndex, int maxIndices = 30_000, bool allowTruncation = false, List<int>? nativePrimitiveStarts = null, int? original = null)
     {
-        var descriptor = GetMeshGeometryDescriptor(meshIndex);
+        var descriptor = GetMeshGeometryDescriptor(meshIndex, original);
         if (descriptor is null || maxIndices < 3) return null;
         var triangleList = new List<uint>(Math.Min(maxIndices, 30_000));
         var cursor = CreateDisplayTriangleCursor(descriptor, 0);

@@ -307,12 +307,20 @@ export function createNativeSceneService(options: NativeSceneServiceOptions) {
           if (load.signal.aborted || entry.destroyed || entry.slot !== slot ||
               slot.mount !== options.currentMount() || slot.lease !== request.lease) return reject('stale');
           if (!projection) return reject('source-unavailable');
-          const response = await slot.worker.send({ kind: 'install-map-surface', stamp: request.stamp, projection });
+          if (!projection.chunks.length) return { ok: true, kind: 'map-model-empty', status: projection.status };
+          const compatible = [...(slot.mapModels ?? [])].filter(([offset, model]) => offset !== request.key.offset &&
+            model.modelOffset === binding.modelOffset && model.modelName === binding.modelName);
+          const copies = Math.max(1, Math.min(24, Math.floor(120_000 / projection.triangleCount),
+            Math.floor(500_000 / projection.vertexCount)));
+          const peers = compatible.slice(0, copies - 1).map(([offset]) => ({ family: 'part' as const, offset }));
+          const response = await slot.worker.send({ kind: 'install-map-model', stamp: request.stamp, chunks: projection.chunks, peers });
           if (load.signal.aborted || entry.destroyed || entry.slot !== slot ||
               slot.mount !== options.currentMount() || slot.lease !== request.lease) return reject('stale');
           if (response.kind !== 'state') return reject('worker-failed');
           slot.dirty = response.state.dirty;
-          return { ok: true, ...response };
+          return { ok: true, ...response, state: { ...response.state, mapModelStatus: {
+            ...projection.status, instances: peers.length + 1, omittedInstances: compatible.length - peers.length,
+          } } };
         } catch (error) {
           if (load.signal.aborted) return reject('stale');
           throw error;

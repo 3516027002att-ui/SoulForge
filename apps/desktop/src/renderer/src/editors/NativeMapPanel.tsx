@@ -125,20 +125,23 @@ export function NativeMapPanel({ invoke, resource, label, exit, mode = 'map' }: 
     const selection = state.selected.key;
     mutating.current = true;
     setBusy(true);
-    setMessage('正在核对并读取选中模型的首个原网格…');
+    setMessage('正在读取选中模型的原网格与面集…');
     try {
       // Do not block viewport frames on the format reader. Delivery still
       // consumes the original state stamp, so it cannot attach to a new part.
       const reply = await invoke({ kind: 'map-surface', lease: opened.lease, stamp: state.stamp, key: selection });
       if (here !== generation.current) return;
       if (!reply.ok) {
-        if (reply.code === 'source-unavailable') setMessage('没有核对到该部件的原模型或首个可画网格，继续显示位置标记。');
+        if (reply.code === 'source-unavailable') setMessage('没有核对到该部件的原模型，继续显示位置标记。');
         else fail(reply.code);
         return;
       }
-      if (reply.kind !== 'state') { fail('worker-failed'); return; }
-      setState(reply.state);
-      setMessage('已显示选中部件的首个原网格。其他部件仍为位置标记。');
+      if (reply.kind !== 'state' && reply.kind !== 'map-model-empty') { fail('worker-failed'); return; }
+      if (reply.kind === 'state') setState(reply.state);
+      const s = reply.kind === 'state' ? reply.state.mapModelStatus : reply.status;
+      setMessage(s ? ['原面集 ' + s.chunks, '实例 ' + s.instances, '空 ' + s.empty,
+        '不支持 ' + s.unsupported, '独立变体 ' + s.variants, '超预算 ' + s.budget,
+        '保留标记实例 ' + s.omittedInstances].join(' · ') : '原模型已显示。');
     } catch {
       if (here === generation.current) fail('worker-failed');
     } finally {
@@ -281,9 +284,9 @@ export function NativeMapPanel({ invoke, resource, label, exit, mode = 'map' }: 
           {!current && <p>在左栏或画面选择对象</p>}
           {mode === 'map' && current && <><p>{current.label || '未命名'} · {current.key.offset}</p>
             {current.key.family === 'part' && <button type="button" className="button" disabled={busy}
-              onClick={() => void loadSelectedSurface()}>读取首个原网格</button>}
+              onClick={() => void loadSelectedSurface()}>读取原模型</button>}
             {state?.mapSurface?.part.offset === current.key.offset && current.key.family === 'part' && <p>
-              原模型槽 {state.mapSurface.modelOffset} · 网格 {state.mapSurface.mesh} · 材质槽 {state.mapSurface.materialSlot}
+              原模型槽 {state.mapSurface.modelOffset}
             </p>}
             {AXES.map((axis, index) => {
               const field = `position-${axis}` as const;
@@ -301,7 +304,7 @@ export function NativeMapPanel({ invoke, resource, label, exit, mode = 'map' }: 
 
           {mode === 'model' && current && <p>{current.label}</p>}
           {state?.pickedSurface && <p>
-            面集 {state.pickedSurface.faceSet} · 原索引起点 {state.pickedSurface.primitiveStart}
+            {state.pickedSurface.mapIdentity && <>网格 {state.pickedSurface.mapIdentity.mesh} · 原材质槽 {state.pickedSurface.mapIdentity.materialSlot} · </>}面集 {state.pickedSurface.faceSet} · 原索引起点 {state.pickedSurface.primitiveStart}
           </p>}
           {mode === 'model' && opened && state && <NativeSkinControls lease={opened.lease} state={state}
             busy={busy} send={send} mutate={mutate} fail={fail} />}

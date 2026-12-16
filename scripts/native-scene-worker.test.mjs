@@ -80,7 +80,7 @@ test('desktop worker retains map drafts, publishes exact surfaces, evaluates mot
     camera: { center: [8, 0, 0], yawRadians: 0, pitchRadians: 0, pixelsPerUnit: 10 } });
   await ask({ kind: 'present', lease: 'test', frame: geometryFrame.frame });
   const hit = await ask({ kind: 'pick', lease: 'test', frame: geometryFrame.frame, sequence: '2', x: 20, y: 20 });
-  assert.deepEqual(hit.state.pickedSurface, { faceSet: 9, frameDraw: 0, primitiveStart: 12, vertices: [0,1,2] });
+  assert.deepEqual(hit.state.pickedSurface, { faceSet: 9, frameDraw: 0, primitiveStart: 12, vertices: [0,1,2], mapIdentity: source });
   assert.equal(hit.state.dirty, true);
   assert.deepEqual(await ask({ kind: 'rehearse-map', lease: 'test', stamp: hit.state.stamp }),
     { kind: 'rehearsed-map', evidence: { fields: 1, appliedReadback: 1, restoredReadback: 1 } });

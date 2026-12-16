@@ -1,6 +1,6 @@
 import type {
   NativeMaterialInput, NativeMaterialSource,
-  NativeMapSurfaceSource, NativeMotionFootRequest, NativeMotionResult,
+  NativeMapModelStatus, NativeMapSurfaceSource, NativeMotionFootRequest, NativeMotionResult,
   NativeSceneAction, NativeSceneBounds, NativeSceneCamera, NativeSceneChange, NativeSceneField,
   NativeSceneFrameStamp, NativeSceneKey, NativeSceneLayout, NativeSceneObject, NativeSceneRigDefinition,
   NativeSceneRehearsal, NativeSceneStamp, NativeSceneState, NativeSkinChange, NativeSkinVertex,
@@ -45,14 +45,18 @@ export interface NativeSceneProjection {
   mapModels?: ReadonlyMap<string, NativeMapModelBinding>;
 }
 export interface NativeMapModelBinding { modelName: string; modelOffset: string }
-export interface NativeMapSurfaceProjection { surface: NativeSceneSurface; source: NativeMapSurfaceSource }
+export interface NativeMapChunk { surface: NativeSceneSurface; source: NativeMapSurfaceSource }
+export interface NativeMapSurfaceProjection {
+  chunks: NativeMapChunk[]; status: NativeMapModelStatus; triangleCount: number; vertexCount: number;
+}
 export interface NativeTextureProjection { dds: Uint8Array; mipCount: number; source: NativeTextureSource }
 export type NativeSceneWorkerCommand =
   | { kind: 'initialize'; projection: NativeSceneProjection }
   | { kind: 'rebind' | 'park' }
   | { kind: 'motion-initialize'; project: string }
   | { kind: 'motion-sample'; time: number; foot?: NativeMotionFootRequest }
-  | { kind: 'install-map-surface'; stamp: NativeSceneStamp; projection: NativeMapSurfaceProjection }
+  | { kind: 'install-map-surface'; stamp: NativeSceneStamp; projection: NativeMapChunk }
+  | { kind: 'install-map-model'; stamp: NativeSceneStamp; chunks: NativeMapChunk[]; peers: NativeSceneKey[] }
   | { kind: 'texture-initialize'; dds: Uint8Array; mipCount: number }
   | Exclude<NativeTextureRequest, { kind: 'texture-open' | 'texture-discard' }>
   | NativeSceneAction;
@@ -87,6 +91,7 @@ export interface NativeSceneInstance {
   draft(): NativeSceneChange[];
   skinVertex(stamp: NativeSceneStamp, slot: number): NativeSkinVertex;
   skinRig(stamp: NativeSceneStamp): NativeSceneRigDefinition;
+  installMapModel(stamp: NativeSceneStamp, chunks: NativeMapChunk[], peers: NativeSceneKey[]): NativeSceneState;
   installMapSurface(stamp: NativeSceneStamp, surface: NativeSceneSurface, source: NativeMapSurfaceSource): NativeSceneState;
   rehearseMap(stamp: NativeSceneStamp): NativeSceneRehearsal;
   previewMaterial(stamp: NativeSceneStamp, input?: NativeMaterialInput): NativeSceneState;

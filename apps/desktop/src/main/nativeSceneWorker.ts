@@ -92,6 +92,8 @@ function dispatch(command: NativeSceneWorkerCommand): NativeSceneWorkerValue {
   if (command.kind === 'draft') return { kind: 'draft', changes: scene.draft(), weights: scene.skinDraft() };
   if (parked) throw new Error('SCENE_Closed');
   switch (command.kind) {
+    case 'install-map-model': return { kind: 'state', state: scene.installMapModel(command.stamp,
+      command.chunks.map(chunk => ({ ...chunk, surface: toNativeSurface(chunk.surface) })), command.peers) };
     case 'install-map-surface': return { kind: 'state', state: scene.installMapSurface(command.stamp,
       toNativeSurface(command.projection.surface), command.projection.source) };
     case 'rehearse-map': return { kind: 'rehearsed-map', evidence: scene.rehearseMap(command.stamp) };
