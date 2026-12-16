@@ -2,6 +2,25 @@ import { useEffect, useState, type ReactElement } from 'react';
 import type { NativeSceneRequest, NativeSceneState, NativeSkinVertex } from '@soulforge/shared';
 import type { NativeSceneDispatch } from './NativeSceneCanvas.js';
 
+async function exportSkeleton(
+  send: NativeSceneDispatch, lease: string, stamp: NativeSceneState['stamp'], fail: (code: string) => void,
+) {
+  try {
+    const reply = await send({ kind: 'skin-rig', lease, stamp });
+    if (!reply.ok || reply.kind !== 'skin-rig') {
+      fail(reply.ok ? 'unsupported-field' : reply.code);
+      return;
+    }
+    const file = { kind: 'soulforge-target-rig', schema: 1, target: reply.rig };
+    const url = URL.createObjectURL(new Blob([JSON.stringify(file, null, 2) + '\n'], { type: 'application/json' }));
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = 'SoulForge-目标骨架.json';
+    anchor.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch { fail('worker-failed'); }
+}
+
 export function NativeSkinControls(props: {
   lease: string;
   state: NativeSceneState;
@@ -33,12 +52,16 @@ export function NativeSkinControls(props: {
       if (gone) return;
       if (result.ok && result.kind === 'skin-vertex') setVertex(result.vertex);
       else if (!result.ok) fail(result.code);
-    });
+    }).catch(() => { if (!gone) fail('worker-failed'); });
     return () => { gone = true; };
   }, [fail, lease, send, slot, state.skinAvailable, state.stamp]);
 
   if (!state.skinAvailable) return <p>此网格没有可核对的原权重与绑定姿势，只显示静态网格</p>;
-  if (!vertices?.length) return <p>在画面选中一个原始面，再选该面的顶点</p>;
+  const download = <button type="button" disabled={props.busy}
+    onClick={() => void exportSkeleton(send, lease, state.stamp, fail)}>导出目标骨架</button>;
+  if (!vertices?.length) return <section aria-label="原顶点权重">
+    {download}<p>在画面选中一个原始面，再选该面的顶点</p>
+  </section>;
   const current = vertex?.slot === slot ? vertex : undefined;
   const from = current?.lanes.find(lane => lane.lane === donor);
   const to = current?.lanes.find(lane => lane.lane === receiver);
@@ -58,6 +81,7 @@ export function NativeSkinControls(props: {
   }
 
   return <section aria-label="原顶点权重">
+    {download}
     <label>原顶点 <select value={chosen} onChange={event => setChosen(Number(event.target.value))}>
       {vertices.map((id, index) => <option key={`${id}:${index}`} value={index}>{id}</option>)}
     </select></label>

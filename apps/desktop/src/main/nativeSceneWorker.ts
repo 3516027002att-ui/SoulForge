@@ -82,6 +82,7 @@ function dispatch(command: NativeSceneWorkerCommand): NativeSceneWorkerValue {
     case 'select': return { kind: 'state', state: scene.select(command.stamp, command.key ?? undefined) };
     case 'set': return { kind: 'state', state: scene.set(command.stamp, command.key, command.field, command.value) };
     case 'skin-vertex': return { kind: 'skin-vertex', vertex: scene.skinVertex(command.stamp, command.slot) };
+    case 'skin-rig': return { kind: 'skin-rig', rig: scene.skinRig(command.stamp) };
     case 'skin-transfer': return { kind: 'state', state: scene.skinTransfer(command.stamp, command.slot,
       command.donor, command.receiver, command.units, command.locked) };
     case 'skin-pose': return { kind: 'state', state: scene.skinPose(command.stamp, command.bone, command.degrees) };

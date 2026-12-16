@@ -1618,11 +1618,12 @@ internal sealed class BridgeCommandService
                 var animationContainerPath = OptionPath("animationContainerPath", file);
                 var skeletonContainerPath = OptionPath("skeletonContainerPath", file);
                 var includeRawSplinePayload = OptionBool("includeRawSplinePayload", false);
+                var nativeMotionProjectionOnly = OptionBool("nativeMotionProjectionOnly", false);
                 var taeEntryIndex = OptionNullableInt("taeEntryIndex");
                 var taeEntryId = OptionNullableInt64("taeEntryId");
                 var taeEntryName = OptionNullableString("taeEntryName");
                 var taeGroup = OptionNullableString("taeGroup");
-                var (skeleton, animation, binding, motionAnimId, sourceContainer, taeEntry) =
+                var (skeleton, animation, binding, motionAnimId, sourceContainer, taeEntry, capture) =
                     ResolveTaeAnimationContext(
                         file,
                         animId,
@@ -1632,13 +1633,30 @@ internal sealed class BridgeCommandService
                         taeEntryIndex,
                         taeEntryId,
                         taeEntryName,
-                        taeGroup);
+                        taeGroup,
+                        nativeMotionProjectionOnly);
 
                 var (trackToHkxBone, _) = ActionAnimationSemantics.ValidateTrackBinding(
                     binding.TransformTrackToBoneIndices,
                     animation.NumberOfTransformTracks,
                     skeleton.Bones.Count);
-                _ = new HkxContinuousSampler(skeleton, animation, binding);
+                var sampler = new HkxContinuousSampler(skeleton, animation, binding);
+
+                if (nativeMotionProjectionOnly)
+                {
+                    var native = BuildNativeMotionSource(skeleton, animation, sampler, trackToHkxBone, capture);
+                    return BridgeResult<object>.Partial(file, "action", new[] {
+                        new Diagnostic("info", "ACTION_NATIVE_MOTION_PROJECTION",
+                            "按已捕获文档及 HKX 实体生成只读骨架与动画预览，未读取根位移。",
+                            BridgeResult<object>.MakeSourceUri(file))
+                    }, new
+                    {
+                        animId, motionAnimId, taeEntryIndex = taeEntry.TaeEntryIndex,
+                        taeEntryId = taeEntry.TaeEntryId, sourceHash = capture.TaeOuterHash,
+                        animationContainerHash = capture.AnimationOuterHash,
+                        nativeMotionSource = native
+                    });
+                }
 
                 var hkxBoneNames = skeleton.Bones.Select(b => b.Name).ToArray();
                 var hkxParentIndices = skeleton.ParentIndices.Select(index => (int)index).ToArray();
@@ -1812,8 +1830,8 @@ internal sealed class BridgeCommandService
                     hkxReferencePose = hkxRefTransforms,
                     trackToHkxBone,
                     hkxToFlverBoneMap = hkxToFlverMap,
-                    sourceHash = HashHex(File.ReadAllBytes(file)),
-                    animationContainerHash = HashHex(File.ReadAllBytes(sourceContainer)),
+                    sourceHash = capture.TaeOuterHash,
+                    animationContainerHash = capture.AnimationOuterHash,
                     binding = new
                     {
                         originalSkeletonName = binding.OriginalSkeletonName,
@@ -1877,7 +1895,7 @@ internal sealed class BridgeCommandService
                 var taeEntryId = OptionNullableInt64("taeEntryId");
                 var taeEntryName = OptionNullableString("taeEntryName");
                 var taeGroup = OptionNullableString("taeGroup");
-                var (skeleton, animation, binding, motionAnimId, sourceContainer, taeEntry) =
+                var (skeleton, animation, binding, motionAnimId, sourceContainer, taeEntry, _) =
                     ResolveTaeAnimationContext(
                         file,
                         animId,
@@ -4708,26 +4726,18 @@ internal sealed class BridgeCommandService
         return (documentSet, diagnostics);
     }
 
-    private static Bnd4NativeDocument ReadBnd4Container(string path, string? oodleRuntimeRoot) =>
-        ReadBnd4Container(path, oodleRuntimeRoot, out _);
-
     private static Bnd4NativeDocument ReadBnd4Container(string path, string? oodleRuntimeRoot, out string outerFileHash)
     {
-        byte[] payload;
-        if (IsDcxFile(path))
+        var bytes = File.ReadAllBytes(path);
+        if (IsDcxBytes(bytes))
         {
-            var dcx = DcxNativeDocument.Read(path, oodleRuntimeRoot);
+            var dcx = DcxNativeDocument.Read(bytes, oodleRuntimeRoot, path);
             outerFileHash = dcx.SourceHash;
-            payload = dcx.Payload;
+            return Bnd4NativeDocument.Read(dcx.Payload);
         }
-        else
-        {
-            payload = File.ReadAllBytes(path);
-            outerFileHash = HashHex(payload);
-            if (IsDcxBytes(payload))
-                payload = DcxNativeDocument.Read(payload, oodleRuntimeRoot, path).Payload;
-        }
-        return Bnd4NativeDocument.Read(payload);
+        var binder = Bnd4NativeDocument.Read(bytes);
+        outerFileHash = binder.SourceHash;
+        return binder;
     }
 
     /// <summary>
@@ -4953,7 +4963,14 @@ internal sealed class BridgeCommandService
         return buffer;
     }
 
-    private static (HkxSkeleton Skeleton, HkxAnimation Animation, HkxAnimationBinding Binding, long MotionAnimId, string SourceContainerPath, TaeDocumentSetEntry TaeEntry)
+    private sealed record TaeAnimationCapture(
+        string TaeOuterHash, string TaeDocumentRevision, string TaeChildHash, string TaeAnimFileInfoOffset,
+        string AnimationOuterHash, string AnimationBinderHash, int AnimationEntryIndex, int AnimationEntryId,
+        int AnimationObjectOffset, int BindingObjectOffset, string? AnimationHkxHash, string? AnimationCompendiumHash,
+        string SkeletonOuterHash, int SkeletonEntryIndex, int SkeletonObjectOffset,
+        string? SkeletonHkxHash, string? SkeletonCompendiumHash);
+
+    private static (HkxSkeleton Skeleton, HkxAnimation Animation, HkxAnimationBinding Binding, long MotionAnimId, string SourceContainerPath, TaeDocumentSetEntry TaeEntry, TaeAnimationCapture Capture)
         ResolveTaeAnimationContext(
             string file,
             long animId,
@@ -4963,7 +4980,8 @@ internal sealed class BridgeCommandService
             int? taeEntryIndex = null,
             long? taeEntryId = null,
             string? taeEntryName = null,
-            string? taeGroup = null)
+            string? taeGroup = null,
+            bool hashCapturedHkx = false)
     {
         var (document, _) = OpenTaeDocument(file, oodleRuntimeRoot);
         var selectedAnimation = document.ResolveAnimation(
@@ -4973,11 +4991,6 @@ internal sealed class BridgeCommandService
             taeEntryName,
             taeGroup);
         long motionAnimId = document.ResolveMotionAnimationId(selectedAnimation);
-
-        Bnd4NativeDocument ReadBnd(string path)
-        {
-            return ReadBnd4Container(path, oodleRuntimeRoot);
-        }
 
         byte[] ReadEntryBytes(Bnd4NativeDocument bnd4, Bnd4Entry entry)
         {
@@ -4993,13 +5006,17 @@ internal sealed class BridgeCommandService
         // the wrong animation. If the selected container lacks the logical motion,
         // fail closed and require an explicit higher-level import relation.
         var foundContainer = animationContainerPath ?? file;
-        var targetBnd = ReadBnd(foundContainer);
+        var pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        bool SamePath(string left, string right) =>
+            string.Equals(Path.GetFullPath(left), Path.GetFullPath(right), pathComparison);
+        var targetBnd = ReadBnd4Container(foundContainer, oodleRuntimeRoot, out var animationOuterHash);
+        if (SamePath(file, foundContainer) && document.OuterFileHash != animationOuterHash)
+            throw new InvalidDataException("ACTION_SOURCE_REVISION_CHANGED: TAE 和 HKX 来自同一个路径但不是同一快照。");
         var targetEntryIndex = ActionAnimationSemantics.ResolveAnimationBinderEntryIndex(
             targetBnd.Entries.Select(e => (e.Index, (long)e.Id)).ToArray(),
             motionAnimId);
-        var animHkxBytes = ReadEntryBytes(
-            targetBnd,
-            targetBnd.Entries.Single(entry => entry.Index == targetEntryIndex));
+        var targetEntry = targetBnd.Entries.Single(entry => entry.Index == targetEntryIndex);
+        var animHkxBytes = ReadEntryBytes(targetBnd, targetEntry);
 
         var compendiumEntries = targetBnd.Entries
             .Where(entry => entry.Name.EndsWith(".compendium", StringComparison.OrdinalIgnoreCase))
@@ -5011,15 +5028,18 @@ internal sealed class BridgeCommandService
             : null;
 
         var skeletonSourceBnd = targetBnd;
+        var skeletonOuterHash = animationOuterHash;
         var skeletonCompendiumBytes = compendiumBytes;
         var skeletonEntries = targetBnd.Entries
             .Where(entry => entry.Id == 4000000 || entry.Name.EndsWith("skeleton.hkx", StringComparison.OrdinalIgnoreCase))
             .ToArray();
         if (skeletonEntries.Length == 0
             && !string.IsNullOrWhiteSpace(skeletonContainerPath)
-            && !string.Equals(Path.GetFullPath(skeletonContainerPath), Path.GetFullPath(foundContainer), StringComparison.OrdinalIgnoreCase))
+            && !SamePath(skeletonContainerPath, foundContainer))
         {
-            skeletonSourceBnd = ReadBnd(skeletonContainerPath);
+            skeletonSourceBnd = ReadBnd4Container(skeletonContainerPath, oodleRuntimeRoot, out skeletonOuterHash);
+            if (SamePath(file, skeletonContainerPath) && document.OuterFileHash != skeletonOuterHash)
+                throw new InvalidDataException("ACTION_SOURCE_REVISION_CHANGED: 伴生骨架与原 TAE 的同一路径已换版。");
             var skeletonCompendiumEntries = skeletonSourceBnd.Entries
                 .Where(entry => entry.Name.EndsWith(".compendium", StringComparison.OrdinalIgnoreCase))
                 .ToArray();
@@ -5027,6 +5047,8 @@ internal sealed class BridgeCommandService
                 throw new InvalidDataException($"ACTION_HKX_COMPENDIUM_AMBIGUOUS: skeleton container contains {skeletonCompendiumEntries.Length} compendium entries.");
             if (skeletonCompendiumEntries.Length == 1)
                 skeletonCompendiumBytes = ReadEntryBytes(skeletonSourceBnd, skeletonCompendiumEntries[0]);
+            else if (hashCapturedHkx)
+                skeletonCompendiumBytes = null; // No guessed companion type context in a versioned projection.
             skeletonEntries = skeletonSourceBnd.Entries
                 .Where(entry => entry.Id == 4000000 || entry.Name.EndsWith("skeleton.hkx", StringComparison.OrdinalIgnoreCase))
                 .ToArray();
@@ -5064,7 +5086,8 @@ internal sealed class BridgeCommandService
         var animation = boundCandidates[0].Animation!;
         HkxSkeleton skeleton;
 
-        if (animContainer.Skeletons.Count > 0)
+        var embeddedSkeleton = animContainer.Skeletons.Count > 0;
+        if (embeddedSkeleton)
         {
             skeleton = ResolveUniqueAnimationSkeleton(
                 animContainer.Skeletons,
@@ -5084,7 +5107,85 @@ internal sealed class BridgeCommandService
             throw new InvalidDataException("ACTION_HKX_SKELETON_MISSING: 未能获取动画所需的骨骼 (hkaSkeleton) 数据。");
         }
 
-        return (skeleton, animation, binding, motionAnimId, foundContainer, selectedAnimation.Entry);
+        string? CaptureHash(byte[]? bytes) => hashCapturedHkx && bytes is not null ? HashHex(bytes) : null;
+        var animationHkxHash = CaptureHash(animHkxBytes);
+        var animationCompendiumHash = CaptureHash(compendiumBytes);
+        var capture = new TaeAnimationCapture(
+            document.OuterFileHash, document.SourceHash, selectedAnimation.Entry.Document.SourceHash,
+            selectedAnimation.Animation.AnimFileInfoOffset.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            animationOuterHash, targetBnd.SourceHash, targetEntry.Index, targetEntry.Id,
+            animation.NativeObjectOffset, binding.NativeObjectOffset, animationHkxHash, animationCompendiumHash,
+            embeddedSkeleton ? animationOuterHash : skeletonOuterHash,
+            embeddedSkeleton ? targetEntry.Index : skeletonEntries[0].Index,
+            skeleton.NativeObjectOffset, embeddedSkeleton ? animationHkxHash : CaptureHash(skeletonHkxBytes),
+            embeddedSkeleton ? animationCompendiumHash : CaptureHash(skeletonCompendiumBytes));
+        return (skeleton, animation, binding, motionAnimId, foundContainer, selectedAnimation.Entry, capture);
+    }
+
+    // The existing HKX reader owns decoding. Transfer retains original
+    // object/binding identity and is deliberately a preview. Spline poses
+    // sampled on a finite grid do not establish the exact curve in between.
+    private static object BuildNativeMotionSource(
+        HkxSkeleton skeleton, HkxAnimation animation, HkxContinuousSampler sampler,
+        int[] trackToHkxBone, TaeAnimationCapture capture)
+    {
+        if (capture.AnimationObjectOffset < 0 || capture.BindingObjectOffset < 0 ||
+            capture.SkeletonObjectOffset < 0 || capture.AnimationHkxHash is null ||
+            capture.SkeletonHkxHash is null)
+            throw new InvalidDataException("ACTION_NATIVE_MOTION_IDENTITY_UNAVAILABLE: HKX 物理实体定位不完整。");
+        if (skeleton.Bones.Count > 1024 || skeleton.ParentIndices.Count != skeleton.Bones.Count)
+            throw new InvalidDataException("ACTION_NATIVE_MOTION_SKELETON_LIMIT: 预览骨架过大或缺少父槽。");
+
+        const int maxKeys = 12_000;
+        var actualInterleaved = animation as HkxInterleavedAnimation;
+        var nativeFrames = actualInterleaved?.NumFrames ??
+            (animation as HkxSplineCompressedAnimation)?.NumFrames ?? 0;
+        var duration = (double)animation.Duration;
+        var perTrack = maxKeys / trackToHkxBone.Length;
+        var count = duration == 0 ? 1 : Math.Min(Math.Min(256, perTrack), Math.Max(nativeFrames, 2));
+        if (count < (duration > 0 ? 2 : 1))
+            throw new InvalidDataException("ACTION_NATIVE_MOTION_LIMIT: 预览无法覆盖动作的首尾。");
+        var exactInterleaved = actualInterleaved is not null && (nativeFrames == count || nativeFrames == 1);
+        object Wire(BoneTransform pose) => new
+        {
+            translation = new[] { pose.Translation.X, pose.Translation.Y, pose.Translation.Z },
+            rotation = new[] { pose.Rotation.X, pose.Rotation.Y, pose.Rotation.Z, pose.Rotation.W },
+            scale = new[] { pose.Scale.X, pose.Scale.Y, pose.Scale.Z }
+        };
+        var keys = Enumerable.Range(0, trackToHkxBone.Length).Select(_ => new List<object>(count)).ToArray();
+        for (var frame = 0; frame < count; frame++)
+        {
+            var time = frame == count - 1 && count > 1 ? duration : frame == 0 ? 0d : duration * frame / (count - 1);
+            var pose = exactInterleaved ? null : sampler.SampleLocalPose((float)time, loop: false);
+            for (var track = 0; track < trackToHkxBone.Length; track++)
+            {
+                var value = pose is not null ? pose[trackToHkxBone[track]]
+                    : actualInterleaved!.Transforms[Math.Min(frame, nativeFrames - 1) * trackToHkxBone.Length + track];
+                keys[track].Add(new { time, local = Wire(value) });
+            }
+        }
+        return new
+        {
+            schema = 1,
+            method = exactInterleaved ? "native-interleaved" : "sampled-grid",
+            capture,
+            source = new
+            {
+                revision = $"hkx-rig:{capture.SkeletonHkxHash}:{capture.SkeletonObjectOffset}:{capture.SkeletonCompendiumHash ?? "none"}",
+                bones = skeleton.Bones.Select((bone, slot) => new
+                {
+                    slot, label = bone.Name, parent = skeleton.ParentIndices[slot] >= 0 ? (int?)skeleton.ParentIndices[slot] : null,
+                    reference = Wire(skeleton.Transforms[slot])
+                }).ToArray()
+            },
+            clip = new
+            {
+                revision = $"hkx-clip:{capture.AnimationHkxHash}:{capture.AnimationObjectOffset}:{capture.BindingObjectOffset}:{capture.AnimationCompendiumHash ?? "none"}",
+                duration, missingUsesRest = true,
+                root = new { kind = "unknown" },
+                tracks = trackToHkxBone.Select((bone, track) => new { bone, keys = keys[track] }).ToArray()
+            }
+        };
     }
 
     private static HkxSkeleton ResolveUniqueAnimationSkeleton(

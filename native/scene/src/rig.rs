@@ -81,6 +81,7 @@ pub struct Rig {
     pub(crate) id: u64,
     revision: String,
     pub(crate) index: Arc<HashMap<u32, usize>>,
+    ids: Box<[u32]>,
     parents: Box<[Option<usize>]>,
     order: Box<[usize]>,
     pub(crate) local: Box<[LocalPose]>,
@@ -105,10 +106,12 @@ impl Rig {
         }
         let count = definitions.len();
         let mut index = HashMap::with_capacity(count);
+        let mut ids = Vec::with_capacity(count);
         for (i, bone) in definitions.iter().enumerate() {
             if index.insert(bone.id, i).is_some() {
                 return Err(RigError::DuplicateBone);
             }
+            ids.push(bone.id);
         }
         let mut local = Vec::with_capacity(count);
         let mut parents = Vec::with_capacity(count);
@@ -157,6 +160,7 @@ impl Rig {
             id: next_scene_id().map_err(|_| RigError::Capacity)?,
             revision,
             index: Arc::new(index),
+            ids: ids.into(),
             parents: parents.into(),
             order: order.into(),
             local: local.into(),
@@ -175,6 +179,17 @@ impl Rig {
     }
     pub fn local_reference(&self, bone: u32) -> Option<LocalPose> {
         self.index.get(&bone).map(|index| self.local[*index])
+    }
+    pub fn slots(&self) -> impl Iterator<Item = BoneSlot> + '_ {
+        self.ids
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(i, id)| BoneSlot {
+                id,
+                parent: self.parents[i].map(|p| self.ids[p]),
+                reference: self.local[i],
+            })
     }
     pub fn is_root(&self, bone: u32) -> bool {
         self.index

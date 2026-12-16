@@ -64,6 +64,7 @@ import {
   projectTaeDocumentPages,
   AnimationPlaybackClock,
   ActionContinuousSampler,
+  decodeNativeMotionCapturedSource,
   isCharacterPreviewBundle,
   actionAnimationGroupKey,
   actionAnimationGroupLabel,
@@ -1606,7 +1607,28 @@ export function TaeWorkbenchPanel(props: TaeWorkbenchPanelProps): ReactElement {
                         onClick={() => setMotionPreviewOpen(open => !open)}>
                         {motionPreviewOpen ? '关闭 Rust 移植预览' : 'Rust 动作移植预览'}
                       </button>
-                      {motionPreviewOpen && <NativeMotionPreview key={props.resourceUri} send={nativeMotionBridge} />}
+                      {motionPreviewOpen && <NativeMotionPreview
+                        key={JSON.stringify([props.resourceUri, mergedDocument.sourceHash, selectedAnimation ? taeAnimationIdentityKey(selectedAnimation) : null])}
+                        send={nativeMotionBridge}
+                        {...(selectedAnimation ? { captureSource: async () => {
+                          const bridge = getRendererBridge();
+                          if (!bridge) throw new Error('桌面动画读取不可用。');
+                          const read = await bridge.readTaeAnimationClip(
+                            props.resourceUri, selectedAnimation.animId, undefined, undefined, undefined,
+                            selectedAnimation.taeEntryIndex, selectedAnimation.taeEntryId,
+                            selectedAnimation.taeEntryName, selectedAnimation.taeGroup, true,
+                          ) as { ok?: boolean; data?: { nativeMotionSource?: unknown }; diagnostics?: Diagnostic[] };
+                          const capture = read.ok ? decodeNativeMotionCapturedSource(read.data?.nativeMotionSource) : undefined;
+                          if (!capture) {
+                            const diagnostic = read.diagnostics?.find(item => item.code !== 'ACTION_BINDER_MEMBERSHIP_UNIQUE');
+                            throw new Error(diagnostic?.message ?? '这次未能捕获带版本的源动作。');
+                          }
+                          if (capture.capture.taeDocumentRevision !== mergedDocument.sourceHash) {
+                            throw new Error('源 TAE 已换版。请重新打开文档后捕获该动作。');
+                          }
+                          return capture;
+                        } } : {})}
+                      />}
                     </>
                   )}
                   {clipLoading && (

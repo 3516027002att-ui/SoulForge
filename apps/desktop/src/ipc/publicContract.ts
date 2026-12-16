@@ -225,7 +225,7 @@ export const publicIpcContract = {
       translation: [number, number, number];
       rotation: [number, number, number, number];
       scale: [number, number, number];
-    }>, taeEntryIndex?: number, taeEntryId?: number, taeEntryName?: string, taeGroup?: string) => [sourceUri, animId, flverBoneNames, flverBoneParents, flverReferencePose, taeEntryIndex, taeEntryId, taeEntryName, taeGroup]),
+    }>, taeEntryIndex?: number, taeEntryId?: number, taeEntryName?: string, taeGroup?: string, nativeMotionProjection?: boolean) => [sourceUri, animId, flverBoneNames, flverBoneParents, flverReferencePose, taeEntryIndex, taeEntryId, taeEntryName, taeGroup, nativeMotionProjection]),
   sampleTaeAnimationPose: invoke<unknown>()('resource.sampleTaeAnimationPose', (sourceUri: string, animId: number, timeSeconds: number, flverBoneNames?: string[], loop?: boolean, flverBoneParents?: number[], flverReferencePose?: Array<{
       translation: [number, number, number];
       rotation: [number, number, number, number];

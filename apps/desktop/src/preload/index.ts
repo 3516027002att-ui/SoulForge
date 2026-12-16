@@ -280,8 +280,8 @@ const api: SoulForgeApi = {
       translation: [number, number, number];
       rotation: [number, number, number, number];
       scale: [number, number, number];
-    }>, taeEntryIndex?: number, taeEntryId?: number, taeEntryName?: string, taeGroup?: string): Promise<unknown> =>
-    ipcRenderer.invoke('resource.readTaeAnimationClip', sourceUri, animId, flverBoneNames, flverBoneParents, flverReferencePose, taeEntryIndex, taeEntryId, taeEntryName, taeGroup),
+    }>, taeEntryIndex?: number, taeEntryId?: number, taeEntryName?: string, taeGroup?: string, nativeMotionProjection?: boolean): Promise<unknown> =>
+    ipcRenderer.invoke('resource.readTaeAnimationClip', sourceUri, animId, flverBoneNames, flverBoneParents, flverReferencePose, taeEntryIndex, taeEntryId, taeEntryName, taeGroup, nativeMotionProjection),
   sampleTaeAnimationPose: (sourceUri: string, animId: number, timeSeconds: number, flverBoneNames?: string[], loop?: boolean, flverBoneParents?: number[], flverReferencePose?: Array<{
       translation: [number, number, number];
       rotation: [number, number, number, number];

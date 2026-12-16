@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
+import { assembleNativeMotionTarget, decodeNativeMotionCapturedSource } from '../packages/shared/src/native-scene-protocol.ts';
 
 const cli = fileURLToPath(new URL('../tools/soulforge-cli/sfcli.mjs', import.meta.url));
 const sample = fileURLToPath(new URL('../testdata/scene/motion-project-sample.json', import.meta.url));
@@ -53,4 +54,33 @@ test('sfcli reports an unavailable foot comparison when source root was not read
   assert.equal(output.frames[1].targetRoot, undefined);
   assert.equal(output.foot, undefined);
   assert.equal(output.footUnavailable, 'root-unknown');
+});
+
+test('a target-only transfer must match source and clip revisions without replacing either capture', () => {
+  const project = JSON.parse(readFileSync(sample, 'utf8'));
+  project.source.revision = 'hkx-rig:captured-source';
+  project.clip.revision = 'hkx-clip:captured-action';
+  project.clip.root = { kind: 'unknown' };
+  const hash = 'a'.repeat(64);
+  const read = {
+    schema: 1, method: 'sampled-grid', source: project.source, clip: project.clip,
+    capture: { taeOuterHash: hash, taeDocumentRevision: hash, animationOuterHash: hash,
+      animationHkxHash: hash, skeletonHkxHash: hash, animationEntryIndex: 0,
+      animationEntryId: 1, animationObjectOffset: 160, bindingObjectOffset: 96, skeletonObjectOffset: 320 },
+  };
+  const captured = decodeNativeMotionCapturedSource(read);
+  assert.ok(captured);
+  assert.equal(decodeNativeMotionCapturedSource({ ...read, capture: { ...read.capture, bindingObjectOffset: -1 } }), undefined);
+  const input = { schema: 1, sourceRevision: project.source.revision, clipRevision: project.clip.revision,
+    target: project.target, mappings: project.mappings, rootPolicy: project.rootPolicy };
+  assert.equal(assembleNativeMotionTarget({ ...input, clipRevision: 'old-revision' }, captured), undefined);
+  assert.equal(assembleNativeMotionTarget({ ...input, clip: { ...project.clip, duration: 5 } }, captured), undefined);
+  const wire = assembleNativeMotionTarget(input, captured);
+  assert.equal(wire.source, project.source);
+  assert.equal(wire.clip, project.clip);
+  const run = spawnSync(process.execPath, [cli, 'scene', 'retarget', '-'], {
+    input: JSON.stringify({ ...wire, samples: [0, .5, 1] }), encoding: 'utf8', timeout: 10000,
+  });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(JSON.parse(run.stdout).frames[2].rootStatus, 'unknown');
 });

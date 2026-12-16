@@ -8,7 +8,9 @@ mod wire;
 
 use napi::{Result, bindgen_prelude::Buffer};
 use napi_derive::napi;
-use skin_preview::{NativeFlverSkin, NativeWeightChange, PreviewVertex, SkinPreview};
+use skin_preview::{
+    NativeExportRig, NativeFlverSkin, NativeWeightChange, PreviewVertex, SkinPreview,
+};
 use soulforge_scene::{
     DrawItem, DrawRole, HitElement, Mesh, ObjectKey, Scene, SceneObject, Triangle, Viewport,
 };
@@ -304,6 +306,15 @@ impl NativeScene {
             .as_ref()
             .ok_or_else(|| invalid("UnsupportedField"))?
             .vertex(slot)
+    }
+
+    #[napi]
+    pub fn skin_rig(&self, stamp: NativeStamp) -> Result<NativeExportRig> {
+        self.assert_current(stamp.try_into()?)?;
+        self.skin
+            .as_ref()
+            .ok_or_else(|| invalid("UnsupportedField"))?
+            .reference_rig()
     }
 
     #[napi]

@@ -1,4 +1,5 @@
 //! Verified FLVER UNORM8 draft adapter. Any ambiguity leaves only static geometry.
+use crate::motion_projection::NativeLocalPose;
 use crate::wire::{invalid, rejected};
 use napi::{Result, bindgen_prelude::Buffer};
 use napi_derive::napi;
@@ -23,6 +24,18 @@ pub struct NativeFlverSkin {
     pub weights: Buffer,
     pub joints: Buffer,
     pub bones: Vec<NativeFlverBone>,
+}
+#[napi(object)]
+pub struct NativeExportBone {
+    pub slot: u32,
+    pub parent: Option<u32>,
+    pub label: String,
+    pub reference: NativeLocalPose,
+}
+#[napi(object)]
+pub struct NativeExportRig {
+    pub revision: String,
+    pub bones: Vec<NativeExportBone>,
 }
 #[napi(object)]
 pub struct PreviewWeightLane {
@@ -205,6 +218,29 @@ impl SkinPreview {
             })
             .collect();
         Ok(PreviewVertex { slot, lanes })
+    }
+
+    pub fn reference_rig(&self) -> Result<NativeExportRig> {
+        let bones = self
+            .rig
+            .slots()
+            .map(|bone| {
+                Ok(NativeExportBone {
+                    slot: bone.id,
+                    parent: bone.parent,
+                    label: self
+                        .labels
+                        .get(&bone.id)
+                        .cloned()
+                        .ok_or_else(|| invalid("MissingBone"))?,
+                    reference: bone.reference.into(),
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(NativeExportRig {
+            revision: format!("flver-rig:{}", self.rig.revision()),
+            bones,
+        })
     }
 
     pub fn change(

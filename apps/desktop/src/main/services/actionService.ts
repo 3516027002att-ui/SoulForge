@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { lstat, readdir } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative as relativePath, resolve, sep } from 'node:path';
 import { ingestBridgeResult, ActionMotionIdentityCache, runBridge, type BinderMembershipMatch, type BinderMembershipCandidate, type WorkspaceIndex, type WorkspaceSession } from '@soulforge/core';
-import { TAE_ANIMATION_PAGE_SIZE, type Diagnostic, type IndexedFile } from '@soulforge/shared';
+import { decodeNativeMotionCapturedSource, TAE_ANIMATION_PAGE_SIZE, type Diagnostic, type IndexedFile } from '@soulforge/shared';
 import { sanitizeRendererValue } from '../rendererDto.js';
 import { getTaeTemplateCatalog } from '../taeTemplateCatalog.js';
 import { canonicalCharacterStemForActionPath } from '../ipc/actionPreviewCompatibility.js';
@@ -78,6 +78,8 @@ type ActionAnimationContextResult =
       allowedRoots: string[];
       motionAnimId: number;
       binder: ActionBinderCandidate;
+      binderEntryIndex: number | undefined;
+      binderEntryId: number;
       diagnostics: Diagnostic[];
     }
   | { ok: false; diagnostics: Diagnostic[] };
@@ -1032,6 +1034,8 @@ export function createActionService(deps: ActionServiceDeps) {
       allowedRoots: roots.allowedRoots,
       motionAnimId: motionIdentity.motionAnimId,
       binder: resolvedCandidate.candidate,
+      binderEntryIndex: membershipMatch.entryIndex,
+      binderEntryId: membershipMatch.binderEntryId,
       diagnostics: [{
         severity: 'info',
         code: 'ACTION_BINDER_MEMBERSHIP_UNIQUE',
@@ -1315,7 +1319,8 @@ flverReferencePose?: Array<{
 taeEntryIndex?: number,
 taeEntryId?: number,
 taeEntryName?: string,
-taeGroup?: string): Promise<{
+taeGroup?: string,
+nativeMotionProjection?: boolean): Promise<{
       ok: boolean;
       sourceUri?: string;
       relativePath?: string;
@@ -1345,6 +1350,7 @@ taeGroup?: string): Promise<{
         workspaceSessionId: context.sessionId,
         commandOptions: {
           animId,
+          ...(nativeMotionProjection === true ? { nativeMotionProjectionOnly: true } : {}),
           animationContainerPath: context.binder.absolutePath,
           ...(ACTION_ANIBND_FILE_PATTERN.test(context.file.relativePath)
             ? { skeletonContainerPath: context.file.absolutePath }
@@ -1362,6 +1368,21 @@ taeGroup?: string): Promise<{
       if (afterDiagnostics.length > 0) return { ok: false, sourceUri, diagnostics: afterDiagnostics };
       if (result.parseStatus === 'failed' || !result.data) {
         return { ok: false, sourceUri, diagnostics: [...context.diagnostics, ...result.diagnostics] };
+      }
+
+      if (nativeMotionProjection === true) {
+        const projection = decodeNativeMotionCapturedSource(result.data.nativeMotionSource);
+        if (!projection || result.data.animId !== animId || result.data.motionAnimId !== context.motionAnimId
+            || (taeEntryIndex !== undefined && result.data.taeEntryIndex !== taeEntryIndex)
+            || (taeEntryId !== undefined && result.data.taeEntryId !== taeEntryId)
+            || result.data.sourceHash !== projection.capture.taeOuterHash
+            || result.data.animationContainerHash !== projection.capture.animationOuterHash
+            || context.binderEntryIndex !== projection.capture.animationEntryIndex
+            || context.binderEntryId !== projection.capture.animationEntryId) {
+          return { ok: false, sourceUri, diagnostics: [...context.diagnostics,
+            actionDiagnostic('ACTION_NATIVE_MOTION_IDENTITY_UNAVAILABLE',
+              '动作或绑定槽与已打开的原件不符，未采用这次捕获。', sourceUri)] };
+        }
       }
 
       return {

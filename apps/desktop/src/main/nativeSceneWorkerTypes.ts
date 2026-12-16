@@ -1,7 +1,8 @@
 import type {
   NativeMotionFootRequest, NativeMotionResult,
   NativeSceneAction, NativeSceneBounds, NativeSceneCamera, NativeSceneChange, NativeSceneField,
-  NativeSceneFrameStamp, NativeSceneKey, NativeSceneLayout, NativeSceneObject, NativeSceneStamp, NativeSceneState, NativeSkinChange, NativeSkinVertex
+  NativeSceneFrameStamp, NativeSceneKey, NativeSceneLayout, NativeSceneObject, NativeSceneRigDefinition,
+  NativeSceneStamp, NativeSceneState, NativeSkinChange, NativeSkinVertex
 } from '@soulforge/shared';
 
 /** Trusted main -> worker only. The public schema never has a file/module path. */
@@ -52,6 +53,7 @@ export type NativeSceneWorkerValue =
   | { kind: 'frame'; frame: NativeSceneFrameStamp; rgba: Uint8Array }
   | { kind: 'state'; state: NativeSceneState }
   | { kind: 'skin-vertex'; vertex: NativeSkinVertex }
+  | { kind: 'skin-rig'; rig: NativeSceneRigDefinition }
   | { kind: 'draft'; changes: NativeSceneChange[]; weights?: NativeSkinChange[] };
 export type NativeSceneWorkerReply =
   | { id: number; ok: true; value: NativeSceneWorkerValue }
@@ -70,6 +72,7 @@ export interface NativeSceneInstance {
   redo(stamp: NativeSceneStamp): NativeSceneState;
   draft(): NativeSceneChange[];
   skinVertex(stamp: NativeSceneStamp, slot: number): NativeSkinVertex;
+  skinRig(stamp: NativeSceneStamp): NativeSceneRigDefinition;
   skinTransfer(stamp: NativeSceneStamp, slot: number, donor: number, receiver: number,
     units: number, locked: number[]): NativeSceneState;
   skinPose(stamp: NativeSceneStamp, bone: number, degrees: number): NativeSceneState;

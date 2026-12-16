@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react';
 import {
-  NATIVE_MOTION_PROJECT_MAX_BYTES, type NativeMotionFootRequest, type NativeMotionResult,
+  assembleNativeMotionTarget, NATIVE_MOTION_PROJECT_MAX_BYTES, type NativeMotionCapturedSource,
+  type NativeMotionFootRequest, type NativeMotionResult, type NativeSceneRigDefinition,
 } from '@soulforge/shared';
 import type { NativeSceneDispatch } from '../NativeSceneCanvas.js';
 
@@ -14,6 +15,7 @@ const errors: Record<string, string> = {
 };
 type Sample = NativeMotionResult['frames'][number];
 type Point = [number, number, number];
+type Mapping = { source: number; target: number; axes: [number, number, number, number] };
 
 function projected(point: Point, yaw: number): [number, number] {
   return [point[0] * Math.cos(yaw) + point[2] * Math.sin(yaw), -point[1]];
@@ -59,7 +61,19 @@ function Drawing({ sample, first, yaw, placeRoot }: {
   );
 }
 
-export function NativeMotionPreview({ send }: { send: NativeSceneDispatch }): ReactElement {
+function downloadProjection(filename: string, value: unknown) {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2) + '\n'], { type: 'application/json' }));
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function NativeMotionPreview({ send, captureSource }: {
+  send: NativeSceneDispatch;
+  captureSource?: () => Promise<NativeMotionCapturedSource>;
+}): ReactElement {
   const generation = useRef(0);
   const lease = useRef<string | undefined>(undefined);
   const [result, setResult] = useState<NativeMotionResult>();
@@ -72,6 +86,13 @@ export function NativeMotionPreview({ send }: { send: NativeSceneDispatch }): Re
   const [foot, setFoot] = useState('');
   const [footStart, setFootStart] = useState('0');
   const [footEnd, setFootEnd] = useState('0');
+  const [captured, setCaptured] = useState<NativeMotionCapturedSource>();
+  const [activeInput, setActiveInput] = useState<NativeMotionCapturedSource['method'] | 'external'>();
+  const [target, setTarget] = useState<NativeSceneRigDefinition>();
+  const [maps, setMaps] = useState<Mapping[]>([]);
+  const [sourceSlot, setSourceSlot] = useState('');
+  const [targetSlot, setTargetSlot] = useState('');
+  const [basis, setBasis] = useState('');
 
   useEffect(() => () => {
     generation.current++;
@@ -80,7 +101,7 @@ export function NativeMotionPreview({ send }: { send: NativeSceneDispatch }): Re
     if (current) void send({ kind: 'motion-close', lease: current }).catch(() => undefined);
   }, [send]);
 
-  async function open(file: File) {
+  async function open(file: Blob) {
     if (file.size === 0 || file.size > NATIVE_MOTION_PROJECT_MAX_BYTES) {
       setStatus('请选择不超过 4 MiB 的动作方案 JSON 文件。');
       return;
@@ -89,8 +110,24 @@ export function NativeMotionPreview({ send }: { send: NativeSceneDispatch }): Re
     setBusy(true);
     setStatus(undefined);
     try {
-      const project = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
+      const read = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
       if (id !== generation.current) return;
+      let project = read;
+      let input: typeof activeInput = 'external';
+      const candidate = JSON.parse(read) as { source?: unknown; clip?: unknown } | null;
+      if (candidate && candidate.source === undefined && candidate.clip === undefined) {
+        const bound = captured && assembleNativeMotionTarget(candidate, captured);
+        if (!bound) {
+          setStatus('目标映射方案未绑定这次捕获的源骨架和动作版本。请重新下载模板。');
+          return;
+        }
+        project = JSON.stringify(bound);
+        if (new TextEncoder().encode(project).byteLength > NATIVE_MOTION_PROJECT_MAX_BYTES) {
+          setStatus('合并的动作与目标映射超过当前 4 MiB 预览上限。');
+          return;
+        }
+        input = captured.method;
+      }
       const reply = await send({ kind: 'motion-open', project });
       if (id !== generation.current) {
         if (reply.ok && reply.kind === 'motion-opened') {
@@ -103,6 +140,7 @@ export function NativeMotionPreview({ send }: { send: NativeSceneDispatch }): Re
         return;
       }
       lease.current = reply.lease;
+      setActiveInput(input);
       setResult(reply.result);
       setFirst(reply.result.frames[0]);
       setPlaceRoot(false);
@@ -116,6 +154,78 @@ export function NativeMotionPreview({ send }: { send: NativeSceneDispatch }): Re
       if (id === generation.current) setBusy(false);
     }
   }
+
+  async function capture() {
+    if (!captureSource || busy) return;
+    const id = ++generation.current;
+    setBusy(true);
+    setStatus(undefined);
+    setCaptured(undefined);
+    setMaps([]);
+    setSourceSlot('');
+    try {
+      const result = await captureSource();
+      if (id === generation.current) setCaptured(result);
+    } catch (error) {
+      if (id === generation.current) setStatus(error instanceof Error ? error.message : '无法读取当前源动作。');
+    } finally {
+      if (id === generation.current) setBusy(false);
+    }
+  }
+
+  async function loadRig(file: File) {
+    if (!file.size || file.size > 1024 * 1024) { setStatus('目标骨架文件须为 1 MiB 以内的 JSON。'); return; }
+    const id = ++generation.current;
+    setBusy(true);
+    setStatus(undefined);
+    try {
+      const wire: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer()));
+      if (id !== generation.current) return;
+      if (!wire || typeof wire !== 'object' || !('kind' in wire) || wire.kind !== 'soulforge-target-rig'
+          || !('target' in wire) || !wire.target || typeof wire.target !== 'object') {
+        setStatus('请选择在 FLVER 的 Rust 网格检查器中导出的目标骨架。'); return;
+      }
+      const rig = wire.target as NativeSceneRigDefinition;
+      if (typeof rig.revision !== 'string' || !rig.revision || rig.revision.length > 1024 || !Array.isArray(rig.bones)
+          || !rig.bones.length || rig.bones.length > 1024 ||
+          !rig.bones.every(bone => bone && Number.isSafeInteger(bone.slot) && bone.slot >= 0 && bone.slot <= 0xffff_ffff
+            && typeof bone.label === 'string') || new Set(rig.bones.map(bone => bone.slot)).size !== rig.bones.length) {
+        setStatus('目标骨架的原槽目录不完整或有重复。'); return;
+      }
+      setTarget(rig);
+      setTargetSlot('');
+      setMaps([]);
+    } catch {
+      if (id === generation.current) setStatus('无法打开目标骨架 JSON。');
+    } finally {
+      if (id === generation.current) setBusy(false);
+    }
+  }
+
+  function addMapping() {
+    const source = Number(sourceSlot);
+    const targetId = Number(targetSlot);
+    const axes = basis.trim().split(/\s+/u).map(Number);
+    if (!sourceSlot || !targetSlot || !captured?.source.bones.some(bone => bone.slot === source)
+        || !target?.bones.some(bone => bone.slot === targetId) ||
+        axes.length !== 4 || !axes.every(Number.isFinite) || Math.hypot(...axes) < 1e-10) {
+      setStatus('请选择两个骨槽，填写有效的 XYZW 轴变换四元数。'); return;
+    }
+    if (maps.some(map => map.source === source || map.target === targetId)) {
+      setStatus('每个源槽和目标槽只能参与一条映射。'); return;
+    }
+    setStatus(undefined);
+    setMaps(previous => [...previous, { source, target: targetId, axes: axes as Mapping['axes'] }]);
+  }
+
+  const fullProject = captured && target && maps.length ? {
+    schema: 1, source: captured.source, clip: captured.clip, target, mappings: maps,
+    rootPolicy: { kind: 'in-place' }, samples: [...new Set([0, captured.clip.duration / 2, captured.clip.duration])],
+  } : undefined;
+  const targetInput = fullProject && captured ? {
+    schema: 1, sourceRevision: captured.source.revision, clipRevision: captured.clip.revision, target, mappings: maps,
+    rootPolicy: fullProject.rootPolicy,
+  } : undefined;
 
   async function sample(measureFoot: boolean) {
     const current = lease.current;
@@ -156,12 +266,47 @@ export function NativeMotionPreview({ send }: { send: NativeSceneDispatch }): Re
   return (
     <section aria-label="Rust 动作移植预览" style={{ display: 'grid', gap: 8, padding: '8px 0' }}>
       <p className="muted">载入动作方案：源骨架与关键帧、目标骨架、按骨槽指定的映射。这里显示骨架预览，不写回动作或 TAE 事件。</p>
+      {captureSource && <button type="button" disabled={busy} onClick={() => void capture()}>从选中动作捕获源骨架</button>}
+      {captured && (
+        <>
+          <p className="muted">已读取 {captured.source.bones.length} 个源骨槽。可载入 FLVER 网格检查器导出的目标骨架。</p>
+          <label>目标骨架 <input type="file" accept=".json,application/json" disabled={busy}
+            onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) void loadRig(file); }} /></label>
+          {target && <fieldset disabled={busy}>
+            <legend>逐槽映射</legend>
+            <label>源骨槽 <select value={sourceSlot} onChange={event => setSourceSlot(event.target.value)}>
+              <option value="">请选择</option>{captured.source.bones.map(bone =>
+                <option key={bone.slot} value={bone.slot}>{bone.slot} · {bone.label ?? ''}</option>)}
+            </select></label>
+            <label>目标骨槽 <select value={targetSlot} onChange={event => setTargetSlot(event.target.value)}>
+              <option value="">请选择</option>{target.bones.map(bone =>
+                <option key={bone.slot} value={bone.slot}>{bone.slot} · {bone.label}</option>)}
+            </select></label>
+            <label>轴变换 XYZW <input value={basis} maxLength={100} placeholder="同轴时填 0 0 0 1"
+              onChange={event => setBasis(event.target.value)} /></label>
+            <button type="button" onClick={addMapping}>添加映射</button>
+            <ul>{maps.map(map => <li key={map.source}>{map.source} → {map.target}（{map.axes.join(' ')}）
+              <button type="button" onClick={() => setMaps(previous => previous.filter(row => row.source !== map.source))}>移除</button>
+            </li>)}</ul>
+            {fullProject && targetInput && <>
+              <button type="button" onClick={() => void open(new Blob([JSON.stringify(targetInput)]))}>预览映射</button>
+              <button type="button" onClick={() => downloadProjection('SoulForge-动作预览方案.json', fullProject)}>下载预览方案给 CLI</button>
+            </>}
+          </fieldset>}
+          <button type="button" disabled={busy} onClick={() => downloadProjection('SoulForge-目标骨槽映射模板.json', {
+            schema: 1, sourceRevision: captured.source.revision, clipRevision: captured.clip.revision,
+            sourceSlots: captured.source.bones.map(bone => ({ slot: bone.slot, label: bone.label, parent: bone.parent })),
+            target: { revision: '', bones: [] }, mappings: [], rootPolicy: { kind: 'in-place' },
+          })}>下载目标映射模板</button>
+        </>
+      )}
       <label>动作方案 JSON <input type="file" accept=".json,application/json" disabled={busy}
         onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) void open(file); }} /></label>
       {status && <p role="alert">{status}</p>}
       {result && frame && first && (
         <>
           <Drawing sample={frame} first={first} yaw={yaw} placeRoot={placeRoot} />
+          {activeInput === 'sampled-grid' && <p className="muted">源动画按有限网格采样；采样点之间是近似预览。</p>}
           <label>视角 <input type="range" min="-3.14" max="3.14" step="0.01" value={yaw}
             onChange={event => setYaw(Number(event.target.value))} /></label>
           <label><input type="checkbox" disabled={frame.rootStatus === 'unknown'} checked={placeRoot}

@@ -37,10 +37,70 @@ export interface NativeSkinVertex {
   lanes: Array<{ lane: number; weight: number; bone?: number; label?: string }>;
 }
 export interface NativeSkinChange { vertex: number; lane: number; bone: number; before: number; after: number }
+export interface NativeSceneRigDefinition {
+  revision: string;
+  bones: Array<{
+    slot: number; parent?: number; label: string;
+    reference: { translation: NativeSceneVector; rotation: [number, number, number, number]; scale: NativeSceneVector };
+  }>;
+}
 
 /** Read-only projection of an explicit motion plan. No source edit authority. */
 export interface NativeMotionFootRequest { bone: number; point: NativeSceneVector; start: number; end: number }
 export const NATIVE_MOTION_PROJECT_MAX_BYTES = 4 * 1024 * 1024;
+export interface NativeMotionCapturedSource {
+  schema: 1;
+  method: 'native-interleaved' | 'sampled-grid';
+  capture: {
+    taeOuterHash: string;
+    taeDocumentRevision: string;
+    animationOuterHash: string;
+    animationEntryIndex: number;
+    animationEntryId: number;
+    animationHkxHash: string;
+    animationObjectOffset: number;
+    bindingObjectOffset: number;
+    skeletonHkxHash: string;
+    skeletonObjectOffset: number;
+  };
+  source: { revision: string; bones: Array<{ slot: number; label?: string; parent?: number }> };
+  clip: { revision: string; duration: number; tracks: unknown[]; root: { kind: 'unknown' } };
+}
+
+export function decodeNativeMotionCapturedSource(value: unknown): NativeMotionCapturedSource | undefined {
+  try {
+    const candidate = record(value);
+    if (candidate.schema !== 1 || (candidate.method !== 'native-interleaved' && candidate.method !== 'sampled-grid')) return undefined;
+    const capture = record(candidate.capture);
+    for (const field of ['taeOuterHash', 'taeDocumentRevision', 'animationOuterHash', 'animationHkxHash', 'skeletonHkxHash']) {
+      if (!/^[a-f0-9]{64}$/i.test(text(capture[field], 64))) return undefined;
+    }
+    for (const field of ['animationEntryIndex', 'animationObjectOffset', 'bindingObjectOffset', 'skeletonObjectOffset']) {
+      natural(capture[field], 0x7fff_ffff);
+    }
+    const entryId = number(capture.animationEntryId);
+    if (!Number.isInteger(entryId) || entryId < -0x8000_0000 || entryId > 0x7fff_ffff) return undefined;
+    const source = record(candidate.source);
+    const clip = record(candidate.clip);
+    if (!text(source.revision, 1024).startsWith('hkx-rig:') || !text(clip.revision, 1024).startsWith('hkx-clip:')
+      || !Array.isArray(source.bones) || !source.bones.length || source.bones.length > 1024
+      || !Array.isArray(clip.tracks) || !clip.tracks.length || clip.tracks.length > source.bones.length
+      || number(clip.duration) < 0 || number(clip.duration) > 36_000 || record(clip.root).kind !== 'unknown') return undefined;
+    // Rust checks the full bone topology, transforms, and track coverage on open.
+    return value as NativeMotionCapturedSource;
+  } catch { return undefined; }
+}
+
+/** A target-only plan can never replace the active source capture or clip. */
+export function assembleNativeMotionTarget(value: unknown, input: NativeMotionCapturedSource): Record<string, unknown> | undefined {
+  try {
+    const target = record(value);
+    if (target.schema !== 1 || target.sourceRevision !== input.source.revision || target.clipRevision !== input.clip.revision
+        || target.source !== undefined || target.clip !== undefined || !Array.isArray(target.mappings)) return undefined;
+    return { schema: 1, source: input.source, clip: input.clip, target: record(target.target),
+      mappings: target.mappings, rootPolicy: record(target.rootPolicy) };
+  } catch { return undefined; }
+}
 export interface NativeMotionResult {
   kind: 'retargeted-projection';
   sourceRevision: string;
@@ -83,6 +143,7 @@ export type NativeSceneRequest =
   | { kind: 'set'; lease: string; stamp: NativeSceneStamp; key: NativeSceneKey; field: NativeSceneField; value: number }
   | { kind: 'draft'; lease: string }
   | { kind: 'skin-vertex'; lease: string; stamp: NativeSceneStamp; slot: number }
+  | { kind: 'skin-rig'; lease: string; stamp: NativeSceneStamp }
   | { kind: 'skin-transfer'; lease: string; stamp: NativeSceneStamp; slot: number; donor: number; receiver: number; units: number; locked: number[] }
   | { kind: 'skin-pose'; lease: string; stamp: NativeSceneStamp; bone: number; degrees: number }
   | { kind: 'undo' | 'redo'; lease: string; stamp: NativeSceneStamp };
@@ -105,6 +166,7 @@ export type NativeSceneReply =
   | { ok: true; kind: 'frame'; frame: NativeSceneFrameStamp; rgba: Uint8Array }
   | { ok: true; kind: 'state'; state: NativeSceneState }
   | { ok: true; kind: 'skin-vertex'; vertex: NativeSkinVertex }
+  | { ok: true; kind: 'skin-rig'; rig: NativeSceneRigDefinition }
   | { ok: true; kind: 'draft'; resource: string; revision: string; changes: NativeSceneChange[]; weights?: NativeSkinChange[] };
 
 function record(value: unknown): Record<string, unknown> {
@@ -189,7 +251,7 @@ export function decodeNativeSceneRequest(input: unknown): NativeSceneRequest {
     case 'present': return { kind, lease, frame: frame(r.frame) };
     case 'pick': return { kind, lease, frame: frame(r.frame), sequence: id(r.sequence), x: natural(r.x, 2048), y: natural(r.y, 2048) };
     case 'select': return { kind, lease, stamp: stamp(r.stamp), key: r.key === null ? null : key(r.key) };
-    case 'undo': case 'redo': return { kind, lease, stamp: stamp(r.stamp) };
+    case 'undo': case 'redo': case 'skin-rig': return { kind, lease, stamp: stamp(r.stamp) };
     case 'skin-vertex': return { kind, lease, stamp: stamp(r.stamp), slot: natural(r.slot, 100_000) };
     case 'skin-pose': return { kind, lease, stamp: stamp(r.stamp), bone: natural(r.bone, 511), degrees: number(r.degrees) };
     case 'skin-transfer': {

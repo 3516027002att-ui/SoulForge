@@ -80,6 +80,12 @@ test('FLVER original triangle and UNORM8 weight lanes stay tied to the same nati
   assert.deepEqual(scene.skinVertex(state.stamp, 0).lanes.map(x => x.weight), [100,155,0,0]);
   const posed = scene.skinPose(state.stamp, 1, 60);
   assert.equal(posed.dirty, false);
+  assert.throws(() => scene.skinRig(state.stamp), /StaleState/);
+  const rig = scene.skinRig(posed.stamp);
+  assert.equal(rig.revision, `flver-rig:${SOURCE.revision}`);
+  assert.deepEqual(rig.bones.map(({slot, parent, label}) => [slot, parent, label]),
+    [[0, undefined, 'root'], [1, 0, 'moved']]);
+  assert.deepEqual(rig.bones[1].reference.rotation, [0, 0, 0, 1]);
   assert.notDeepEqual(scene.frame(layout, camera).rgba, frame.rgba);
   assert.throws(() => scene.skinTransfer(posed.stamp, 0, 0, 1, 10, [0]), /LockedInfluence/);
   const edited = scene.skinTransfer(posed.stamp, 0, 0, 1, 10, []);
@@ -94,5 +100,6 @@ test('FLVER original triangle and UNORM8 weight lanes stay tied to the same nati
   bones[1].referenceFkMatrix[12] = 123;
   const incompatible = new NativeScene(SOURCE, [row], [mesh]);
   assert.equal(incompatible.state().skinAvailable, false);
+  assert.throws(() => incompatible.skinRig(incompatible.state().stamp), /UnsupportedField/);
   assert.equal(incompatible.frame(layout, camera).rgba.byteLength, 80 * 60 * 4);
 });
