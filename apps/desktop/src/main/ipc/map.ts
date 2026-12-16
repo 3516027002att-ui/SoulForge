@@ -1,4 +1,7 @@
-import type { IpcMainInvokeEvent } from 'electron';
+import { app, type IpcMainInvokeEvent } from 'electron';
+import { join } from 'node:path';
+import { createNativeSceneService } from '../services/nativeSceneService.js';
+import { buildNativeMapPlacement } from '../nativeSceneMapProjection.js';
 import type { RunBridgeCancellationTerminalReceipt, WriteConfirmationPort } from '@soulforge/core';
 import type { Diagnostic } from '@soulforge/shared';
 import type { TrustedIpcHandle } from './registration.js';
@@ -228,6 +231,31 @@ export function registerMapIpcHandlers(deps: MapIpcDeps): void {
     characterTexturePackagePaths, assembleC0000CompatibilityPreview
   });
   activeService = service;
+  const currentMount = () => deps.activeWorkspaceSessionId === null
+    ? undefined : `${deps.activeWorkspaceSessionId}:${deps.activeWorkspaceSessionGeneration}`;
+  const nativeScene = createNativeSceneService({
+    addonFile: app.isPackaged
+      ? join(process.resourcesPath, 'native', 'scene_engine.node')
+      : join(app.getAppPath(), '.native', 'scene_engine.node'),
+    workerFile: join(app.getAppPath(), 'out', 'main', 'nativeSceneWorker.js'),
+    currentMount,
+    loadMap: async (mount, resource) => {
+      const session = deps.activeSession;
+      const candidates = deps.indexedFiles.filter(file => file.sourceUri === resource
+        && file.resourceKind === 'map' && file.game === 'sekiro');
+      const file = candidates.length === 1 ? candidates[0] : undefined;
+      if (!session || !file || mount !== currentMount()) return undefined;
+      const layer = session.isOverlayPath(file.absolutePath) ? 'overlay'
+        : session.isBasePath(file.absolutePath) ? 'base' : undefined;
+      if (!layer) return undefined;
+      const response = await service.readMsbDocument(resource);
+      if (deps.activeSession !== session || mount !== currentMount()) return undefined;
+      const current = deps.indexedFiles.filter(item => item.sourceUri === resource);
+      if (current.length !== 1 || current[0]?.id !== file.id || current[0].absolutePath !== file.absolutePath) return undefined;
+      return buildNativeMapPlacement({ mount, resource, layer, response });
+    },
+  });
+  deps.handle('scene.nativeCommand', (event, request: unknown) => nativeScene(event.sender, request));
   deps.handle('resource.readMsbDocument', (_event, ...args: Parameters<MapService['readMsbDocument']>) => service.readMsbDocument(...args));
   deps.handle('resource.readMapModelSource', (_event, ...args: Parameters<MapService['readMapModelSource']>) => service.readMapModelSource(...args));
   deps.handle('resource.readMapPartMesh', (_event, ...args: Parameters<MapService['readMapPartMesh']>) => service.readMapPartMesh(...args));

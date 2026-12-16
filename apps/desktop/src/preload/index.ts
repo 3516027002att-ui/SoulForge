@@ -70,6 +70,8 @@ import type {
   SubmitAllHistoryIpcResult,
   CiteHit,
   MapEditTransaction,
+  NativeSceneReply,
+  NativeSceneRequest,
   UpdateCommandResult,
   UpdateSetChannelRequest,
   UpdateStateEvent,
@@ -264,6 +266,8 @@ const api: SoulForgeApi = {
     ipcRenderer.invoke('resource.applyFmgMutation', sourceUri, expectedHash, mutation, tableId),
   readMsbDocument: (sourceUri: string): Promise<unknown> =>
     ipcRenderer.invoke('resource.readMsbDocument', sourceUri),
+  nativeSceneCommand: (request: NativeSceneRequest): Promise<NativeSceneReply> =>
+    ipcRenderer.invoke('scene.nativeCommand', request),
   readTaeDocument: (sourceUri: string, options?: { animationPage?: number; animationPageSize?: number }): Promise<unknown> =>
     ipcRenderer.invoke('resource.readTaeDocument', sourceUri, options),
   readTaeTemplateCatalog: (): Promise<unknown> =>

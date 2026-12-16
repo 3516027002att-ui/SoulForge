@@ -1,0 +1,13 @@
+.native-map-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; padding: .4rem; }
+.native-map-view { height: 100%; display: flex; flex-direction: column; min-height: 0; }
+.native-map-canvas { flex: 1 1 0; width: 100%; height: 100%; min-height: 160px; background: #161b23; }
+.native-map-canvas:focus-visible { outline: 2px solid var(--ink-1); outline-offset: -3px; }
+.native-map-rows { margin: 0; padding: .2rem .4rem; list-style: none; }
+.native-map-rows li + li { margin-top: .2rem; }
+.native-map-rows .button { width: 100%; text-align: left; justify-content: flex-start; }
+.native-map-rows .button[aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--ink-1); }
+.native-map-rows small { opacity: .75; }
+.native-map-properties { padding: .45rem; }
+.native-map-properties form { display: flex; align-items: center; gap: .25rem; margin-bottom: .4rem; }
+.native-map-properties form label { flex: 1; min-width: 0; }
+.native-map-properties input, .native-map-properties textarea { max-width: 100%; width: 100%; }

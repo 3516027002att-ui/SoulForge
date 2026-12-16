@@ -17,6 +17,7 @@ export interface MsbBridgePart {
   posX: number;
   posY: number;
   posZ: number;
+  positionEvidence?: boolean;
   rotX?: number;
   rotY?: number;
   rotZ?: number;
@@ -38,6 +39,7 @@ export interface MsbBridgeRegion {
   posX: number;
   posY: number;
   posZ: number;
+  positionEvidence?: boolean;
   rotX?: number;
   rotY?: number;
   rotZ?: number;
@@ -163,6 +165,7 @@ export async function readMsbDocumentViaBridge(input: {
     posX: Number(p.posX ?? 0),
     posY: Number(p.posY ?? 0),
     posZ: Number(p.posZ ?? 0),
+    positionEvidence: [p.posX, p.posY, p.posZ].every(value => typeof value === 'number' && Number.isFinite(value)),
     ...(p.rotX !== undefined ? { rotX: Number(p.rotX) } : {}),
     ...(p.rotY !== undefined ? { rotY: Number(p.rotY) } : {}),
     ...(p.rotZ !== undefined ? { rotZ: Number(p.rotZ) } : {}),
@@ -183,6 +186,7 @@ export async function readMsbDocumentViaBridge(input: {
     posX: Number(r.posX ?? 0),
     posY: Number(r.posY ?? 0),
     posZ: Number(r.posZ ?? 0),
+    positionEvidence: [r.posX, r.posY, r.posZ].every(value => typeof value === 'number' && Number.isFinite(value)),
     ...(r.rotX !== undefined ? { rotX: Number(r.rotX) } : {}),
     ...(r.rotY !== undefined ? { rotY: Number(r.rotY) } : {}),
     ...(r.rotZ !== undefined ? { rotZ: Number(r.rotZ) } : {}),

@@ -8,3 +8,6 @@ mod identity;
 
 pub use document::{MAX_OBJECTS, Scene};
 pub use identity::*;
+
+mod viewport;
+pub use viewport::*;

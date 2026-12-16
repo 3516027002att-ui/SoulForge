@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type CSSProperties, type ReactElement } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement } from 'react';
 import type { RendererWorkspaceScanResult } from '../../main/ipc.js';
 import { ScriptContainerPanel } from './editors/ScriptContainerPanel.js';
 import { Bnd4WorkbenchPanel } from './editors/Bnd4WorkbenchPanel.js';
@@ -22,6 +22,7 @@ import { useMapDocumentController } from './app/useMapDocumentController.js';
 import { useEventDocumentController } from './app/useEventDocumentController.js';
 import { PlainTextEditorView, MapEditorView, TextEditorView, EventEditorView } from './app/LoadedDocumentViews.js';
 import { AssetEditorView } from './app/AssetEditorView.js';
+import { NativeMapPanel } from './editors/NativeMapPanel.js';
 import { useEditorProjection } from './app/useEditorProjection.js';
 import { AgentDockView } from './app/AgentDockView.js';
 import { WorkspaceHeaderView } from './app/WorkspaceHeaderView.js';
@@ -104,8 +105,20 @@ export function App(): ReactElement {
   const { resetEventDocument } = eventDocument;
   const textDocument = useTextDocumentController({ bridge, selectedFile, setStatus, pushToast });
   const { fmgSourceHash, fmgLive, resetTextDocument, applyFmgMutationAndReload } = textDocument;
+  const [nativeMapMode, setNativeMapMode] = useState(false);
+  const [nativeSceneAvailable, setNativeSceneAvailable] = useState(false);
+  const nativeSceneInvoke = bridge?.nativeSceneCommand;
+  useEffect(() => {
+    if (typeof nativeSceneInvoke !== 'function') return;
+    let gone = false;
+    void nativeSceneInvoke({ kind: 'availability' }).then(result => {
+      if (!gone && result.ok && result.kind === 'availability') setNativeSceneAvailable(result.available);
+    }).catch(() => undefined);
+    return () => { gone = true; };
+  }, [nativeSceneInvoke]);
+  const usingNativeMap = nativeMapMode && nativeSceneAvailable && typeof nativeSceneInvoke === 'function';
   const mapDocument = useMapDocumentController({
-      bridge, selectedFile, setStatus,
+      bridge, selectedFile: usingNativeMap ? null : selectedFile, setStatus,
       onMapOpenFailure: failure => setLastOpenFailure(current =>
         failure ?? (current?.kind === 'msb-open-failed' ? null : current))
     });
@@ -455,8 +468,16 @@ export function App(): ReactElement {
               于是文本编辑器会和 FMG 文本工作台**叠在一起**——同一个资源两个编辑区，
               正是「一叠卡片」的又一处来源。 */}
           {activeEditor === 'plain-text' && <PlainTextEditorView document={resourceDocument} />}
-          {activeEditor === 'map' && <MapEditorView selectedFile={selectedFile} document={mapDocument}
-            openFailure={lastOpenFailure?.kind === 'msb-open-failed' ? lastOpenFailure : null} />}
+          {activeEditor === 'map' && (usingNativeMap && selectedFile ? (
+            <NativeMapPanel invoke={nativeSceneInvoke} resource={selectedFile.sourceUri} label={selectedFile.relativePath}
+              exit={() => setNativeMapMode(false)} />
+          ) : <>
+            {nativeSceneAvailable && selectedFile && <div className="native-map-toolbar">
+              <button type="button" className="button" onClick={() => setNativeMapMode(true)}>切换到 Rust 摆放预览</button>
+            </div>}
+            <MapEditorView selectedFile={selectedFile} document={mapDocument}
+              openFailure={lastOpenFailure?.kind === 'msb-open-failed' ? lastOpenFailure : null} />
+          </>)}
           {/* EVENT-30B 事件工作台移出本边界：它跨资源/跨编辑域保留 tab 与
               EditorState，不能用 activeEditor key 每次重建。 */}
           {showTextWorkbench && <TextEditorView selectedFile={selectedFile} document={textDocument} live={fmgPanelLive}

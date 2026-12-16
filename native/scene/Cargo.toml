@@ -9,3 +9,6 @@ description = "In-process scene and editing kernel for SoulForge"
 
 [lib]
 path = "src/lib.rs"
+
+[dependencies]
+glam = "=0.34.3"

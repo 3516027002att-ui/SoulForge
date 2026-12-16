@@ -1,0 +1,199 @@
+import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { Worker } from 'node:worker_threads';
+import { decodeNativeSceneRequest, type NativeSceneFailure, type NativeSceneReply } from '@soulforge/shared';
+import type {
+  NativeSceneProjection, NativeSceneWorkerCommand, NativeSceneWorkerReply, NativeSceneWorkerValue,
+} from '../nativeSceneWorkerTypes.js';
+
+interface Owner { id: number; once(event: 'destroyed', callback: () => void): unknown }
+interface Pending {
+  id: number;
+  resolve(value: NativeSceneWorkerValue): void;
+  reject(error: Error): void;
+  timer: NodeJS.Timeout;
+}
+
+class SceneWorker {
+  private readonly worker: Worker;
+  private pending: Pending | undefined;
+  private sequence = 0;
+  private closed = false;
+
+  constructor(workerFile: string, addon: string) {
+    this.worker = new Worker(workerFile, { workerData: { addon } });
+    this.worker.on('message', (message: NativeSceneWorkerReply) => {
+      const pending = this.pending;
+      if (!pending || pending.id !== message.id) return;
+      this.pending = undefined;
+      clearTimeout(pending.timer);
+      if (message.ok) pending.resolve(message.value);
+      else pending.reject(new Error(message.error));
+    });
+    this.worker.once('error', () => this.close());
+    this.worker.once('exit', () => this.close());
+  }
+
+  get busy(): boolean { return this.pending !== undefined; }
+
+  send(command: NativeSceneWorkerCommand): Promise<NativeSceneWorkerValue> {
+    if (this.closed) return Promise.reject(new Error('SCENE_WorkerFailed'));
+    if (this.pending) return Promise.reject(new Error('SCENE_Busy'));
+    return new Promise((resolve, reject) => {
+      const id = ++this.sequence;
+      const timer = setTimeout(() => this.close(), 20_000);
+      this.pending = { id, resolve, reject, timer };
+      try { this.worker.postMessage({ id, command }); }
+      catch { this.close(); }
+    });
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    if (this.pending) {
+      clearTimeout(this.pending.timer);
+      this.pending.reject(new Error('SCENE_WorkerFailed'));
+      this.pending = undefined;
+    }
+    void this.worker.terminate().catch(() => undefined);
+  }
+}
+
+interface Slot {
+  worker: SceneWorker;
+  mount: string;
+  resource: string;
+  revision: string;
+  omitted: number;
+  lease: string;
+  dirty: boolean;
+}
+
+interface OwnerEntry {
+  destroyed: boolean;
+  opening: boolean;
+  slot?: Slot;
+}
+
+interface NativeSceneServiceOptions {
+  addonFile: string;
+  workerFile: string;
+  currentMount(): string | undefined;
+  loadMap(mount: string, resource: string): Promise<NativeSceneProjection | undefined>;
+}
+const reject = (code: NativeSceneFailure): NativeSceneReply => ({ ok: false, code });
+
+export function createNativeSceneService(options: NativeSceneServiceOptions) {
+  const owners = new Map<number, OwnerEntry>();
+  const available = () => existsSync(options.addonFile) && existsSync(options.workerFile);
+
+  function ownerEntry(owner: Owner): OwnerEntry {
+    const previous = owners.get(owner.id);
+    if (previous) return previous;
+    const entry: OwnerEntry = { destroyed: false, opening: false };
+    owners.set(owner.id, entry);
+    owner.once('destroyed', () => {
+      entry.destroyed = true;
+      entry.slot?.worker.close();
+      if (owners.get(owner.id) === entry) owners.delete(owner.id);
+    });
+    return entry;
+  }
+
+  function opened(slot: Slot, response: NativeSceneWorkerValue): NativeSceneReply {
+    if (response.kind !== 'ready') return reject('worker-failed');
+    slot.dirty = response.state.dirty;
+    return {
+      ok: true, kind: 'opened', lease: slot.lease, revision: slot.revision, state: response.state,
+      total: response.total, omitted: slot.omitted, ...(response.bounds ? { bounds: response.bounds } : {}),
+    };
+  }
+
+  async function open(entry: OwnerEntry, resource: string): Promise<NativeSceneReply> {
+    if (!available()) return reject('unavailable');
+    if (entry.opening) return reject('busy');
+    const mount = options.currentMount();
+    if (!mount) return reject('source-unavailable');
+    const existing = entry.slot;
+    if (existing?.worker.busy) return reject('busy');
+    if (existing && (existing.resource !== resource || existing.mount !== mount) && existing.dirty) {
+      return { ok: false, code: 'draft-pending', pending: { resource: existing.resource, lease: existing.lease } };
+    }
+    entry.opening = true;
+    let candidate: SceneWorker | undefined;
+    try {
+      // Preserve an active draft as the original version, including when the user
+      // returns via a new React tab. A clean open recaptures the underlying file.
+      if (existing && existing.resource === resource && existing.mount === mount && existing.dirty) {
+        const response = await existing.worker.send({ kind: 'rebind' });
+        if (entry.destroyed || mount !== options.currentMount()) return reject('stale');
+        existing.lease = randomUUID();
+        return opened(existing, response);
+      }
+      const projection = await options.loadMap(mount, resource);
+      if (entry.destroyed || mount !== options.currentMount()) return reject('stale');
+      if (!projection || projection.source.mount !== mount || projection.source.resource !== resource) {
+        return reject('source-unavailable');
+      }
+      candidate = new SceneWorker(options.workerFile, options.addonFile);
+      const response = await candidate.send({ kind: 'initialize', projection });
+      if (entry.destroyed || mount !== options.currentMount()) return reject('stale');
+      if (response.kind !== 'ready') return reject('worker-failed');
+      const slot = {
+        worker: candidate, mount, resource, revision: projection.source.revision,
+        omitted: projection.omitted, lease: randomUUID(), dirty: false,
+      };
+      existing?.worker.close();
+      entry.slot = slot;
+      candidate = undefined;
+      return opened(slot, response);
+    } finally {
+      candidate?.close();
+      entry.opening = false;
+    }
+  }
+
+  return async (owner: Owner, input: unknown): Promise<NativeSceneReply> => {
+    let request: ReturnType<typeof decodeNativeSceneRequest>;
+    try { request = decodeNativeSceneRequest(input); }
+    catch { return reject('invalid'); }
+    if (request.kind === 'availability') return { ok: true, kind: 'availability', available: available() };
+    const entry = ownerEntry(owner);
+    try {
+      if (request.kind === 'open-map') return await open(entry, request.resource);
+      if (entry.opening) return reject('busy');
+      const slot = entry.slot;
+      if (!slot || request.lease !== slot.lease) return reject('stale');
+      if (request.kind === 'discard') {
+        slot.worker.close();
+        delete entry.slot;
+        return { ok: true, kind: 'closed' };
+      }
+      const mount = options.currentMount();
+      if (request.kind !== 'draft' && request.kind !== 'park' && slot.mount !== mount) return reject('stale');
+      const response = await slot.worker.send(request);
+      if (entry.destroyed || entry.slot !== slot || request.lease !== slot.lease) return reject('stale');
+      if (response.kind === 'state') slot.dirty = response.state.dirty;
+      if (request.kind !== 'draft' && request.kind !== 'park' && slot.mount !== options.currentMount()) return reject('stale');
+      switch (response.kind) {
+        case 'ready': return reject('worker-failed');
+        case 'draft': return { ok: true, ...response, resource: slot.resource, revision: slot.revision };
+        default: return { ok: true, ...response };
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      switch (message) {
+        case 'SCENE_StaleState': case 'SCENE_StaleFrame': case 'SCENE_StalePick': case 'SCENE_Closed':
+          return reject('stale');
+        case 'SCENE_Capacity': return reject('limit');
+        case 'SCENE_Busy': return reject('busy');
+        case 'SCENE_UnsupportedField': return reject('unsupported-field');
+        case 'SCENE_InvalidNumber': case 'SCENE_InvalidIdentity': case 'SCENE_InvalidLayout':
+        case 'SCENE_InvalidCamera': case 'SCENE_InvalidPage':
+          return reject('invalid');
+        default: return reject('worker-failed');
+      }
+    }
+  };
+}

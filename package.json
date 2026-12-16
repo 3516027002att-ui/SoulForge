@@ -12,6 +12,8 @@
     "test:commit-storage": "npm run build -w @soulforge/core && node --test packages/core/dist/cli/localSessionHost.test.js packages/core/dist/cli/sessionPipeClient.test.js packages/core/dist/storage/sqliteBackup.test.js packages/core/dist/storage/sqliteRetirement.test.js && node --test scripts/workspace-storage.test.mjs scripts/database-utility-concurrency.test.mjs scripts/desktop-test-build.test.mjs",
     "ai-logs:sync": "node scripts/sync-ai-logs.mjs",
     "sfcli": "node tools/soulforge-cli/sfcli.mjs",
+    "scene:build": "node scripts/build-native-scene.mjs",
+    "scene:test-local": "node --test scripts/native-scene-addon.test.mjs scripts/native-scene-map-projection.test.mjs",
     "dev": "npm run dev -w @soulforge/desktop",
     "build": "npm run build -w @soulforge/shared && npm run build -w @soulforge/core && npm run build -w @soulforge/desktop && node scripts/generate-agent-production-build-manifest.mjs && npm run release:manifest",
     "typecheck": "tsc -b packages/shared packages/core apps/desktop --pretty false",

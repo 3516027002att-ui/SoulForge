@@ -9,7 +9,7 @@ pub const MAX_OBJECTS: usize = 65_536;
 const MAX_HISTORY: usize = 256;
 static NEXT_SCENE: AtomicU64 = AtomicU64::new(1);
 
-fn next_scene_id() -> Result<u64, SceneError> {
+pub(crate) fn next_scene_id() -> Result<u64, SceneError> {
     let mut id = NEXT_SCENE.load(Ordering::Relaxed);
     loop {
         let next = id.checked_add(1).ok_or(SceneError::Capacity)?;
@@ -101,6 +101,13 @@ impl Scene {
             .map(|item| (&item.source, item.transform))
     }
 
+    pub fn transform(&self, key: ObjectKey) -> Option<Transform> {
+        self.projection
+            .objects
+            .get(*self.projection.by_key.get(&key)?)
+            .map(|item| item.transform)
+    }
+
     pub fn object(&self, key: ObjectKey) -> Option<SceneObject> {
         let item = self
             .projection
@@ -182,6 +189,10 @@ impl Scene {
         self.redo.pop();
         self.remember(change);
         Ok(true)
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        !self.dirty.is_empty()
     }
 
     pub fn draft_changes(&self) -> Vec<Change> {

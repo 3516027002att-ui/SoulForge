@@ -1,0 +1,132 @@
+/** Bounded view/draft commands. Caller never supplies a native path or file writer. */
+export type NativeSceneFamily = 'part' | 'region' | 'model';
+export type NativeSceneField = `${'position' | 'rotation' | 'scale'}-${'x' | 'y' | 'z'}`;
+export type NativeSceneVector = [number, number, number];
+
+export interface NativeSceneKey { family: NativeSceneFamily; offset: string }
+export interface NativeSceneObject {
+  key: NativeSceneKey;
+  label: string;
+  position: NativeSceneVector;
+  rotationDegrees?: NativeSceneVector;
+  scale?: NativeSceneVector;
+}
+
+export interface NativeSceneStamp { scene: string; serial: string }
+export interface NativeSceneLayout { epoch: string; width: number; height: number }
+export interface NativeSceneFrameStamp {
+  viewport: string; sequence: string; state: NativeSceneStamp; layout: NativeSceneLayout;
+}
+export interface NativeSceneCamera {
+  center: NativeSceneVector; yawRadians: number; pitchRadians: number; pixelsPerUnit: number;
+}
+export interface NativeSceneState { stamp: NativeSceneStamp; selected?: NativeSceneObject; dirty: boolean }
+export interface NativeSceneBounds { min: NativeSceneVector; max: NativeSceneVector }
+export interface NativeSceneChange {
+  key: NativeSceneKey; field: NativeSceneField; before: number; after: number;
+}
+
+export type NativeSceneRequest =
+  | { kind: 'availability' }
+  | { kind: 'open-map'; resource: string }
+  | { kind: 'discard'; lease: string }
+  | { kind: 'park'; lease: string }
+  | { kind: 'list'; lease: string; first: number; size: number }
+  | { kind: 'frame'; lease: string; layout: NativeSceneLayout; camera: NativeSceneCamera }
+  | { kind: 'present'; lease: string; frame: NativeSceneFrameStamp }
+  | { kind: 'pick'; lease: string; frame: NativeSceneFrameStamp; sequence: string; x: number; y: number }
+  | { kind: 'select'; lease: string; stamp: NativeSceneStamp; key: NativeSceneKey | null }
+  | { kind: 'set'; lease: string; stamp: NativeSceneStamp; key: NativeSceneKey; field: NativeSceneField; value: number }
+  | { kind: 'draft'; lease: string }
+  | { kind: 'undo' | 'redo'; lease: string; stamp: NativeSceneStamp };
+
+export type NativeSceneAction = Exclude<NativeSceneRequest, { kind: 'availability' | 'open-map' | 'discard' | 'park' }>;
+
+export type NativeSceneFailure =
+  | 'unavailable' | 'invalid' | 'busy' | 'source-unavailable' | 'stale'
+  | 'draft-pending' | 'limit' | 'unsupported-field' | 'worker-failed';
+
+export type NativeSceneReply =
+  | { ok: false; code: NativeSceneFailure; pending?: { resource: string; lease: string } }
+  | { ok: true; kind: 'availability'; available: boolean }
+  | { ok: true; kind: 'opened'; lease: string; revision: string; state: NativeSceneState; total: number; omitted: number; bounds?: NativeSceneBounds }
+  | { ok: true; kind: 'closed' | 'parked' | 'presented' }
+  | { ok: true; kind: 'list'; rows: NativeSceneObject[] }
+  | { ok: true; kind: 'frame'; frame: NativeSceneFrameStamp; rgba: Uint8Array }
+  | { ok: true; kind: 'state'; state: NativeSceneState }
+  | { ok: true; kind: 'draft'; resource: string; revision: string; changes: NativeSceneChange[] };
+
+function record(value: unknown): Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('native-scene-record');
+  return value as Record<string, unknown>;
+}
+function number(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) throw new TypeError('native-scene-number');
+  return value;
+}
+function natural(value: unknown, maximum: number): number {
+  const v = number(value);
+  if (!Number.isSafeInteger(v) || v < 0 || v > maximum) throw new TypeError('native-scene-range');
+  return v;
+}
+function text(value: unknown, max: number): string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > max ||
+      [...value].some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)) throw new TypeError('native-scene-text');
+  return value;
+}
+function id(value: unknown): string {
+  const s = text(value, 20);
+  if (!/^(0|[1-9][0-9]*)$/.test(s)) throw new TypeError('native-scene-id');
+  return s;
+}
+function key(value: unknown): NativeSceneKey {
+  const r = record(value);
+  if (r.family !== 'part' && r.family !== 'region' && r.family !== 'model') throw new TypeError('native-scene-family');
+  return { family: r.family, offset: id(r.offset) };
+}
+function stamp(value: unknown): NativeSceneStamp {
+  const r = record(value);
+  return { scene: id(r.scene), serial: id(r.serial) };
+}
+function layout(value: unknown): NativeSceneLayout {
+  const r = record(value);
+  const width = natural(r.width, 2048);
+  const height = natural(r.height, 2048);
+  if (!width || !height || width * height > 1_048_576) throw new TypeError('native-scene-layout');
+  return { epoch: id(r.epoch), width, height };
+}
+function frame(value: unknown): NativeSceneFrameStamp {
+  const r = record(value);
+  return { viewport: id(r.viewport), sequence: id(r.sequence), state: stamp(r.state), layout: layout(r.layout) };
+}
+function camera(value: unknown): NativeSceneCamera {
+  const r = record(value);
+  if (!Array.isArray(r.center) || r.center.length !== 3) throw new TypeError('native-scene-center');
+  return {
+    center: [number(r.center[0]), number(r.center[1]), number(r.center[2])],
+    yawRadians: number(r.yawRadians), pitchRadians: number(r.pitchRadians), pixelsPerUnit: number(r.pixelsPerUnit),
+  };
+}
+
+export function decodeNativeSceneRequest(input: unknown): NativeSceneRequest {
+  const r = record(input);
+  const kind = r.kind;
+  if (kind === 'availability') return { kind };
+  if (kind === 'open-map') return { kind, resource: text(r.resource, 1024) };
+  const lease = text(r.lease, 64);
+  switch (kind) {
+    case 'park': case 'discard': case 'draft': return { kind, lease };
+    case 'list': return { kind, lease, first: natural(r.first, 65_536), size: natural(r.size, 256) };
+    case 'frame': return { kind, lease, layout: layout(r.layout), camera: camera(r.camera) };
+    case 'present': return { kind, lease, frame: frame(r.frame) };
+    case 'pick': return { kind, lease, frame: frame(r.frame), sequence: id(r.sequence), x: natural(r.x, 2048), y: natural(r.y, 2048) };
+    case 'select': return { kind, lease, stamp: stamp(r.stamp), key: r.key === null ? null : key(r.key) };
+    case 'undo': case 'redo': return { kind, lease, stamp: stamp(r.stamp) };
+    case 'set': {
+      const field = r.field;
+      if (typeof field !== 'string' || !/^(position|rotation|scale)-[xyz]$/.test(field)) throw new TypeError('native-scene-field');
+      return { kind, lease, stamp: stamp(r.stamp), key: key(r.key), field: field as NativeSceneField, value: number(r.value) };
+    }
+    default: throw new TypeError('native-scene-command');
+  }
+}

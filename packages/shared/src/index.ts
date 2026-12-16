@@ -51,5 +51,6 @@ export * from './audit-execution-contracts.js';
 export * from './msb-shape-profile.js';
 export * from './native-evidence-contract.js';
 export * from './scene-edit-protocol.js';
+export * from './native-scene-protocol.js';
 export * from './blender-job-protocol.js';
 export * from './update-ipc.js';

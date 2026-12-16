@@ -1,0 +1,248 @@
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
+import type {
+  NativeSceneBounds, NativeSceneCamera, NativeSceneField, NativeSceneObject, NativeSceneReply,
+  NativeSceneRequest, NativeSceneState,
+} from '@soulforge/shared';
+import { WorkbenchLayout } from '../workbench/WorkbenchLayout.js';
+import { NativeSceneCanvas, type NativeSceneDispatch } from './NativeSceneCanvas.js';
+import './NativeMapPanel.css';
+
+type Opened = Extract<NativeSceneReply, { ok: true; kind: 'opened' }>;
+const PAGE_SIZE = 64;
+const AXES = ['x', 'y', 'z'] as const;
+const LABELS: Record<string, string> = {
+  unavailable: '未安装或无法加载 Rust 预览模块。可返回原视口。',
+  invalid: '该输入不符合当前场景或字段范围。',
+  busy: '上一项操作尚未完成。',
+  'source-unavailable': '没有可核对的地图来源或完整摆放目录。',
+  stale: '当前图像或原件已经换版，本次操作没有应用。',
+  'draft-pending': '另一张地图的草稿还在。可回原地图继续，或明确放弃后再开本图。',
+  limit: '当前软件预览已达到工作上限。可缩小视野或返回原视口。',
+  'unsupported-field': '原件中没有可编辑的这个字段。',
+  'worker-failed': 'Rust 预览未接通或运行失败。未修改磁盘文件。',
+};
+const signal = (code: string) => LABELS[code] ?? LABELS['worker-failed']!;
+
+function fit(bounds?: NativeSceneBounds): NativeSceneCamera {
+  const center: [number, number, number] = [0, 0, 0];
+  let extent = 1;
+  if (bounds) {
+    for (const i of [0, 1, 2] as const) {
+      center[i] = (bounds.max[i] + bounds.min[i]) / 2;
+      extent = Math.max(extent, bounds.max[i] - bounds.min[i]);
+    }
+  }
+  return { center, yawRadians: 0.32, pitchRadians: 0.58, pixelsPerUnit: Math.min(1e7, Math.max(1e-9, 175 / extent)) };
+}
+function fieldText(value: number): string { return Object.is(value, -0) ? '-0' : String(value); }
+const physicalKey = (object: NativeSceneObject) => `${object.key.family}:${object.key.offset}`;
+
+export function NativeMapPanel({ invoke, resource, label, exit }: {
+  invoke: NativeSceneDispatch; resource: string; label: string; exit(): void;
+}): ReactElement {
+  const tail = useRef<Promise<unknown>>(Promise.resolve());
+  const send = useCallback((request: NativeSceneRequest): Promise<NativeSceneReply> => {
+    const result = tail.current.then(() => invoke(request)).catch(() => ({ ok: false as const, code: 'worker-failed' as const }));
+    tail.current = result;
+    return result;
+  }, [invoke]);
+  const generation = useRef(0);
+  const leaseRef = useRef<string | undefined>(undefined);
+  const [opened, setOpened] = useState<Opened>();
+  const [state, setState] = useState<NativeSceneState>();
+  const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false);
+  const mutating = useRef(false);
+  const [attempt, setAttempt] = useState(0);
+  const [pending, setPending] = useState<{ resource: string; lease: string }>();
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [rows, setRows] = useState<NativeSceneObject[]>([]);
+  const [page, setPage] = useState(0);
+  const [camera, setCamera] = useState<NativeSceneCamera>(() => fit());
+  const [draftText, setDraftText] = useState<string>();
+  const [input, setInput] = useState<Record<string, string>>({});
+  const fail = useCallback((code: string) => setMessage(signal(code)), []);
+
+  useEffect(() => {
+    const here = ++generation.current;
+    setOpened(undefined); setState(undefined); setPending(undefined); setConfirmDiscard(false);
+    setPage(0); setRows([]); setDraftText(undefined); setInput({});
+    setMessage('正在打开 Rust 地图摆放工作台…');
+    void send({ kind: 'open-map', resource }).then(reply => {
+      if (generation.current !== here) {
+        if (reply.ok && reply.kind === 'opened') void send({ kind: 'park', lease: reply.lease });
+        return;
+      }
+      if (!reply.ok) { setPending(reply.pending); fail(reply.code); return; }
+      if (reply.kind !== 'opened') { fail('worker-failed'); return; }
+      leaseRef.current = reply.lease;
+      setOpened(reply); setState(reply.state); setCamera(fit(reply.bounds)); setMessage('');
+    });
+    return () => {
+      generation.current++;
+      const lease = leaseRef.current;
+      leaseRef.current = undefined;
+      if (lease) void send({ kind: 'park', lease });
+    };
+  }, [attempt, fail, resource, send]);
+
+  useEffect(() => {
+    if (!opened) return;
+    let gone = false;
+    void send({ kind: 'list', lease: opened.lease, first: page * PAGE_SIZE, size: PAGE_SIZE }).then(reply => {
+      if (gone) return;
+      if (reply.ok && reply.kind === 'list') setRows(reply.rows);
+      else if (!reply.ok) fail(reply.code);
+    });
+    return () => { gone = true; };
+  }, [opened, page, send, fail]);
+
+  async function mutate(request: NativeSceneRequest): Promise<boolean> {
+    if (mutating.current) return false;
+    const here = generation.current;
+    mutating.current = true; setBusy(true);
+    try {
+      const reply = await send(request);
+      if (here !== generation.current) return false;
+      if (!reply.ok) { fail(reply.code); return false; }
+      if (reply.kind !== 'state') return false;
+      setState(reply.state); setDraftText(undefined); setMessage('');
+      return true;
+    } finally {
+      mutating.current = false; setBusy(false);
+    }
+  }
+
+  function selected(): NativeSceneObject | undefined { return state?.selected; }
+  function confirmField(event: FormEvent<HTMLFormElement>, field: NativeSceneField, fieldId: string): void {
+    event.preventDefault();
+    const current = selected();
+    const literal = input[fieldId];
+    if (!opened || !state || !current || literal === undefined || busy) return;
+    if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(literal) ||
+        !Number.isFinite(Math.fround(Number(literal)))) { fail('invalid'); return; }
+    void mutate({ kind: 'set', lease: opened.lease, stamp: state.stamp, key: current.key, field, value: Number(literal) })
+      .then(ok => { if (ok) setInput(prior => {
+        if (prior[fieldId] !== literal) return prior;
+        const next = { ...prior }; delete next[fieldId]; return next;
+      }); });
+  }
+
+  function showDraft(lease: string): void {
+    const here = generation.current;
+    void send({ kind: 'draft', lease }).then(reply => {
+      if (here !== generation.current) return;
+      if (!reply.ok) { fail(reply.code); return; }
+      if (reply.kind === 'draft') {
+        const { resource: original, revision, changes } = reply;
+        setDraftText(JSON.stringify({ resource: original, revision, changes }, null, 2));
+      }
+    });
+  }
+
+  async function discard(lease: string): Promise<void> {
+    const here = generation.current;
+    const reply = await send({ kind: 'discard', lease });
+    if (here !== generation.current) return;
+    if (!reply.ok) { fail(reply.code); return; }
+    leaseRef.current = undefined;
+    setAttempt(value => value + 1);
+  }
+  function changePage(delta: number): void {
+    setRows([]);
+    setPage(value => Math.max(0, value + delta));
+  }
+  const focus = () => {
+    const object = selected();
+    if (object) setCamera(value => ({ ...value, center: object.position }));
+  };
+  const orbit = (angle: number) => setCamera(value => ({ ...value, yawRadians: (value.yawRadians + angle) % (2 * Math.PI) }));
+  const zoom = (ratio: number) => setCamera(value => ({ ...value, pixelsPerUnit: Math.max(1e-9, Math.min(1e7, value.pixelsPerUnit * ratio)) }));
+  const current = selected();
+  const currentId = current ? physicalKey(current) : undefined;
+
+  return <WorkbenchLayout label="Rust 地图摆放工作台" className="native-map-workbench"
+    toolbar={<div className="native-map-toolbar">
+      <button type="button" className="button" onClick={exit}>返回原视口</button>
+      <strong>{label}</strong>
+      <span>软件摆放预览 · 标记代表对象位置 · 仅草稿</span>
+      {opened && state && <>
+        <button type="button" className="button" disabled={busy || !state.dirty}
+          onClick={() => { void mutate({ kind: 'undo', lease: opened.lease, stamp: state.stamp }); }}>撤销</button>
+        <button type="button" className="button" disabled={busy}
+          onClick={() => { void mutate({ kind: 'redo', lease: opened.lease, stamp: state.stamp }); }}>重做</button>
+        <button type="button" className="button" disabled={!state.dirty}
+          onClick={() => showDraft(opened.lease)}>查看草稿</button>
+      </>}
+    </div>}
+    columns={[
+      {
+        id: 'native-map-objects', title: '地图对象', hint: opened ? String(opened.total) : '',
+        initialWidth: 210, minWidth: 145,
+        children: <>
+          {opened && <div className="native-map-toolbar">
+            <button type="button" className="button" disabled={page === 0} onClick={() => changePage(-1)}>上一页</button>
+            <button type="button" className="button" disabled={(page + 1) * PAGE_SIZE >= opened.total}
+              onClick={() => changePage(1)}>下一页</button>
+          </div>}
+          <ul className="native-map-rows">{rows.map(row => <li key={physicalKey(row)}>
+            <button type="button" className="button" disabled={busy}
+              aria-pressed={physicalKey(row) === currentId}
+              onClick={() => {
+                if (opened && state) void mutate({ kind: 'select', lease: opened.lease, stamp: state.stamp, key: row.key });
+              }}>{row.label || '未命名'} <small>{row.key.family === 'part' ? '部件' : '区域'} · {row.key.offset}</small></button>
+          </li>)}</ul>
+          {opened && opened.total === 0 && <p>此预览没有可确认位置的对象</p>}
+        </>,
+      },
+      {
+        id: 'native-map-view', title: '场景', minWidth: 260,
+        children: <div className="native-map-view">
+          <div className="native-map-toolbar" id="native-map-controls">
+            <button type="button" className="button" onClick={() => setCamera(fit(opened?.bounds))}>全图</button>
+            <button type="button" className="button" disabled={!current} onClick={focus}>聚焦选中</button>
+            <button type="button" className="button" onClick={() => orbit(-0.2)}>左转</button>
+            <button type="button" className="button" onClick={() => orbit(0.2)}>右转</button>
+            <button type="button" className="button" onClick={() => zoom(1.25)}>放大</button>
+            <button type="button" className="button" onClick={() => zoom(0.8)}>缩小</button>
+          </div>
+          {opened && state && <NativeSceneCanvas key={opened.lease} send={send} lease={opened.lease} camera={camera}
+            serial={state.stamp.serial} whenFit={() => setCamera(fit(opened.bounds))} whenFocus={focus}
+            whenOrbit={orbit} whenZoom={zoom} whenError={fail}
+            whenPick={(frame, sequence, x, y) => { void mutate({ kind: 'pick', lease: opened.lease, frame, sequence, x, y }); }} />}
+        </div>,
+      },
+      {
+        id: 'native-map-properties', title: '位置', initialWidth: 254, minWidth: 151,
+        children: <div className="native-map-properties">
+          {!current && <p>在左栏或画面选择对象</p>}
+          {current && <><p>{current.label || '未命名'} · {current.key.offset}</p>
+            {AXES.map((axis, index) => {
+              const field = `position-${axis}` as const;
+              const fieldId = `${currentId}:${field}`;
+              const value = current.position[index];
+              if (value === undefined) return null;
+              return <form key={fieldId} onSubmit={event => confirmField(event, field, fieldId)}>
+                <label>{axis.toUpperCase()} <input aria-label={`${axis.toUpperCase()} 位置`} inputMode="decimal"
+                  value={input[fieldId] ?? fieldText(value)} maxLength={48}
+                  onChange={event => { const text = event.target.value; setInput(prior => ({ ...prior, [fieldId]: text })); }} /></label>
+                <button className="button" disabled={busy || input[fieldId] === undefined}>应用</button>
+              </form>;
+            })}
+          </>}
+          {(state?.dirty || pending) && <button type="button" className="button"
+            onClick={() => setConfirmDiscard(true)} disabled={busy}>放弃本场景草稿…</button>}
+          {confirmDiscard && (opened || pending) && <p className="native-map-toolbar">
+            <button type="button" className="button" onClick={() => { void discard((opened ?? pending)!.lease); }}>确认放弃</button>
+            <button type="button" className="button" onClick={() => setConfirmDiscard(false)}>保留</button>
+          </p>}
+          {pending && <button type="button" className="button" onClick={() => showDraft(pending.lease)}>查看保留的草稿</button>}
+          {draftText !== undefined && <label>逐字段草稿（原始浮点位型）
+            <textarea readOnly aria-label="Rust 场景草稿" value={draftText} rows={12} />
+          </label>}
+        </div>,
+      },
+    ]}
+    footer={<div role="status">{message || (opened && opened.omitted > 0 ? `另有 ${opened.omitted} 项来源待核，未显示标记。` :
+      state?.dirty ? '当前草稿仅在桌面会话内，未写入游戏文件。' : '')}</div>} />;
+}

@@ -1,0 +1,76 @@
+import { createRequire } from 'node:module';
+import { parentPort, workerData } from 'node:worker_threads';
+import type {
+  NativeSceneInstance, NativeSceneSource, NativeSceneWorkerCommand, NativeSceneWorkerReply, NativeSceneWorkerValue
+} from './nativeSceneWorkerTypes.js';
+import type { NativeSceneObject } from '@soulforge/shared';
+
+interface Module { NativeScene: new(source: NativeSceneSource, rows: NativeSceneObject[]) => NativeSceneInstance }
+const port = parentPort;
+if (!port) throw new Error('SCENE_WORKER_PORT_REQUIRED');
+const binding = createRequire(import.meta.url)((workerData as { addon: string }).addon) as Module;
+let scene: NativeSceneInstance | undefined;
+let total = 0;
+let parked = false;
+
+function ready(active: NativeSceneInstance): NativeSceneWorkerValue {
+  const bounds = active.bounds();
+  return { kind: 'ready', state: active.state(), total, ...(bounds ? { bounds } : {}) };
+}
+
+function dispatch(command: NativeSceneWorkerCommand): NativeSceneWorkerValue {
+  if (command.kind === 'initialize') {
+    scene = new binding.NativeScene(command.projection.source, command.projection.rows);
+    total = command.projection.rows.length;
+    parked = false;
+    return ready(scene);
+  }
+  if (!scene) throw new Error('SCENE_Closed');
+  if (command.kind === 'rebind') {
+    scene.resetView();
+    parked = false;
+    return ready(scene);
+  }
+  if (command.kind === 'park') {
+    scene.resetView();
+    parked = true;
+    return { kind: 'parked' };
+  }
+  if (command.kind === 'draft') return { kind: 'draft', changes: scene.draft() };
+  if (parked) throw new Error('SCENE_Closed');
+  switch (command.kind) {
+    case 'list': return { kind: 'list', rows: scene.list(command.first, command.size) };
+    case 'frame': {
+      const frame = scene.frame(command.layout, command.camera);
+      return { kind: 'frame', frame: frame.stamp, rgba: frame.rgba };
+    }
+    case 'present':
+      scene.present(command.frame);
+      return { kind: 'presented' };
+    case 'pick': return { kind: 'state', state: scene.pick(command.frame, command.sequence, command.x, command.y) };
+    case 'select': return { kind: 'state', state: scene.select(command.stamp, command.key ?? undefined) };
+    case 'set': return { kind: 'state', state: scene.set(command.stamp, command.key, command.field, command.value) };
+    case 'undo': return { kind: 'state', state: scene.undo(command.stamp) };
+    case 'redo': return { kind: 'state', state: scene.redo(command.stamp) };
+  }
+}
+
+port.on('message', ({ id, command }: { id: number; command: NativeSceneWorkerCommand }) => {
+  try {
+    const value = dispatch(command);
+    const reply: NativeSceneWorkerReply = { id, ok: true, value };
+    // napi::Buffer owns the Rust Vec; transfer only the actual full allocation.
+    if (value.kind === 'frame' && value.rgba.buffer instanceof ArrayBuffer &&
+        value.rgba.byteOffset === 0 && value.rgba.byteLength === value.rgba.buffer.byteLength) {
+      try { port.postMessage(reply, [value.rgba.buffer]); return; }
+      catch (error) {
+        if (!(error instanceof Error) || error.name !== 'DataCloneError') throw error;
+      }
+    }
+    port.postMessage(reply);
+  } catch (error) {
+    const message = error instanceof Error && /^SCENE_[A-Za-z]+$/.test(error.message) ? error.message : 'SCENE_WorkerFailed';
+    const reply: NativeSceneWorkerReply = { id, ok: false, error: message };
+    port.postMessage(reply);
+  }
+});
