@@ -214,7 +214,11 @@ export function NativeMapPanel({ invoke, resource, label, exit, mode = 'map' }: 
     const object = selected();
     if (object) setCamera(value => ({ ...value, center: object.position }));
   };
-  const orbit = (angle: number) => setCamera(value => ({ ...value, yawRadians: (value.yawRadians + angle) % (2 * Math.PI) }));
+  const orbit = (yaw: number, pitch = 0) => setCamera(value => ({
+    ...value,
+    yawRadians: (value.yawRadians + yaw) % (2 * Math.PI),
+    pitchRadians: Math.max(-Math.PI / 2, Math.min(Math.PI / 2, value.pitchRadians + pitch)),
+  }));
   const zoom = (ratio: number) => setCamera(value => ({ ...value, pixelsPerUnit: Math.max(1e-9, Math.min(1e7, value.pixelsPerUnit * ratio)) }));
   const current = selected();
   const currentId = current ? physicalKey(current) : undefined;
@@ -273,7 +277,7 @@ export function NativeMapPanel({ invoke, resource, label, exit, mode = 'map' }: 
       {
         id: 'native-map-view', title: '场景', minWidth: 260,
         children: <div className="native-map-view">
-          <div className="native-map-toolbar" id="native-map-controls">
+          <div className="native-map-toolbar">
             <button type="button" className="button" onClick={() => setCamera(fit(opened?.bounds))}>全图</button>
             <button type="button" className="button" disabled={!current} onClick={focus}>聚焦选中</button>
             <button type="button" className="button" onClick={() => orbit(-0.2)}>左转</button>

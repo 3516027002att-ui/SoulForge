@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactElement } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactElement } from 'react';
 import type { NativeSceneCamera, NativeSceneFrameStamp, NativeSceneLayout, NativeSceneReply, NativeSceneRequest } from '@soulforge/shared';
 
 export type NativeSceneDispatch = (request: NativeSceneRequest) => Promise<NativeSceneReply>;
@@ -10,7 +10,7 @@ interface Props {
   serial: string;
   whenFit(): void;
   whenFocus(): void;
-  whenOrbit(angle: number): void;
+  whenOrbit(yaw: number, pitch?: number): void;
   whenZoom(scale: number): void;
   whenPick(frame: NativeSceneFrameStamp, sequence: string, x: number, y: number): void;
   whenError(code: string): void;
@@ -26,13 +26,20 @@ function pixels(element: HTMLCanvasElement): { width: number; height: number; cs
   };
 }
 
+const DRAG_THRESHOLD = 4; // CSS pixels
+const RADIANS_PER_PIXEL = 0.008;
+
 export function NativeSceneCanvas(props: Props): ReactElement {
   const { send, lease, camera, serial, whenError } = props;
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const controlsId = useId();
   const layoutId = useRef(0);
   const clickId = useRef(0);
   const displayed = useRef<{
     stamp: NativeSceneFrameStamp; cssWidth: number; cssHeight: number;
+  } | undefined>(undefined);
+  const gesture = useRef<{
+    id: number; x: number; y: number; dragged: boolean; paint: typeof displayed.current;
   } | undefined>(undefined);
   const [layout, setLayout] = useState<(NativeSceneLayout & { cssWidth: number; cssHeight: number })>();
   const requested = useRef(0);
@@ -127,7 +134,41 @@ export function NativeSceneCanvas(props: Props): ReactElement {
     };
   }, [camera, layout, lease, send, serial, whenError]);
 
-  function click(event: MouseEvent<HTMLCanvasElement>): void {
+  function begin(event: PointerEvent<HTMLCanvasElement>): void {
+    if (!event.isPrimary || event.button !== 0 || gesture.current) return;
+    const target = event.currentTarget;
+    target.focus({ preventScroll: true });
+    target.setPointerCapture(event.pointerId);
+    gesture.current = { id: event.pointerId, x: event.clientX, y: event.clientY, dragged: false, paint: displayed.current };
+  }
+
+  function move(event: PointerEvent<HTMLCanvasElement>): void {
+    const active = gesture.current;
+    if (!active || active.id !== event.pointerId) return;
+    const dx = event.clientX - active.x;
+    const dy = event.clientY - active.y;
+    if (!active.dragged && Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
+    active.dragged = true;
+    active.x = event.clientX;
+    active.y = event.clientY;
+    if (dx || dy) props.whenOrbit(dx * RADIANS_PER_PIXEL, dy * RADIANS_PER_PIXEL);
+  }
+
+  function cancel(event: PointerEvent<HTMLCanvasElement>): void {
+    if (gesture.current?.id === event.pointerId) gesture.current = undefined;
+  }
+
+  function release(event: PointerEvent<HTMLCanvasElement>): void {
+    const active = gesture.current;
+    if (!active || active.id !== event.pointerId) return;
+    // A captured pointer can finish outside the canvas or without an intervening move event.
+    move(event);
+    gesture.current = undefined;
+    if (active.dragged || active.paint !== displayed.current) return;
+    pick(event);
+  }
+
+  function pick(event: PointerEvent<HTMLCanvasElement>): void {
     const paint = displayed.current;
     if (!paint || event.button !== 0) return;
     const bounds = event.currentTarget.getBoundingClientRect();
@@ -145,6 +186,8 @@ export function NativeSceneCanvas(props: Props): ReactElement {
       case 'Home': props.whenFit(); break;
       case 'ArrowLeft': props.whenOrbit(-0.14); break;
       case 'ArrowRight': props.whenOrbit(0.14); break;
+      case 'ArrowUp': props.whenOrbit(0, -0.14); break;
+      case 'ArrowDown': props.whenOrbit(0, 0.14); break;
       case '+': case '=': props.whenZoom(1.2); break;
       case '-': props.whenZoom(1 / 1.2); break;
       default: return;
@@ -152,6 +195,11 @@ export function NativeSceneCanvas(props: Props): ReactElement {
     event.preventDefault();
   }
 
-  return <canvas ref={canvasRef} className="native-map-canvas" aria-label="Rust 场景预览"
-    aria-describedby="native-map-controls" tabIndex={0} onKeyDown={key} onClick={click} />;
+  return <>
+    <span id={controlsId} className="sr-only">拖动或按方向键旋转，单击选择。</span>
+    <canvas ref={canvasRef} className="native-map-canvas" aria-label="Rust 场景预览"
+      aria-describedby={controlsId} tabIndex={0} onKeyDown={key}
+      onPointerDown={begin} onPointerMove={move} onPointerUp={release}
+      onPointerCancel={cancel} onLostPointerCapture={cancel} />
+  </>;
 }

@@ -5,11 +5,11 @@ import TestRenderer, { type ReactTestRenderer } from 'react-test-renderer';
 import type { NativeSceneReply } from '@soulforge/shared';
 import { NativeSceneCanvas, type NativeSceneDispatch } from './NativeSceneCanvas.js';
 
-test('one viewport frame stays in flight and rapid camera changes preserve only the newest waiting frame', async t => {
+test('viewport coalesces camera frames and separates clicks from orbit gestures', async t => {
   let nextAnimation = 0;
   const callbacks = new Map<number, FrameRequestCallback>();
   let paints = 0;
-  const canvas = { width: 0, height: 0, getBoundingClientRect: () => ({ width: 8, height: 8 }),
+  const canvas = { width: 0, height: 0, getBoundingClientRect: () => ({ width: 8, height: 8, top: 0, left: 0 }),
     getContext: () => ({ putImageData: () => { paints++; } }) };
   const globals = {
     IS_REACT_ACT_ENVIRONMENT: true,
@@ -45,10 +45,12 @@ test('one viewport frame stays in flight and rapid camera changes preserve only 
     return new Promise(resolve => receipts.push(resolve));
   };
   const ignored = () => {};
+  const orbits: [number, number | undefined][] = [];
+  const clicks: [string, number, number][] = [];
   const element = (yawRadians: number) => <NativeSceneCanvas lease="map" serial="1" send={send}
     camera={{ center: [0, 0, 0], yawRadians, pitchRadians: 0, pixelsPerUnit: 1 }}
-    whenFit={ignored} whenFocus={ignored} whenOrbit={ignored} whenZoom={ignored}
-    whenPick={ignored} whenError={ignored} />;
+    whenFit={ignored} whenFocus={ignored} whenOrbit={(yaw: number, pitch?: number) => orbits.push([yaw, pitch])} whenZoom={ignored}
+    whenPick={(_frame, id, x, y) => clicks.push([id, x, y])} whenError={ignored} />;
   let view!: ReactTestRenderer;
   await act(async () => { view = TestRenderer.create(element(0), { createNodeMock: () => canvas }); });
   try {
@@ -72,7 +74,40 @@ test('one viewport frame stays in flight and rapid camera changes preserve only 
     assert.equal(paints, 1);
     assert.equal(presents, 1);
 
+    const handlers = view.root.findByType('canvas').props;
+    const target = { ...canvas, focus: ignored, setPointerCapture: ignored };
+    const pointer = (clientX: number, clientY: number, pointerId = 1) =>
+      ({ pointerId, currentTarget: target, isPrimary: true, button: 0, clientX, clientY });
+    assert.equal(typeof handlers.onPointerDown, 'function', 'the native canvas must accept pointer gestures');
+    await act(async () => {
+      handlers.onPointerDown(pointer(2, 2));
+      handlers.onPointerMove(pointer(3, 2)); // jitter is still a click
+      handlers.onPointerUp(pointer(3, 2));
+      assert.deepEqual(clicks, [['1', 3, 2]]);
+      assert.deepEqual(orbits, []);
+
+      handlers.onPointerDown(pointer(1, 1));
+      handlers.onPointerMove(pointer(6, 5, 2)); // different pointer does not take over
+      assert.deepEqual(orbits, []);
+      handlers.onPointerMove(pointer(6, 5));
+      handlers.onPointerUp(pointer(6, 5));
+      assert.equal(orbits.length, 1);
+      const turn = orbits[0];
+      assert.ok(turn && turn[0] > 0 && (turn[1] ?? 0) > 0);
+      assert.deepEqual(clicks, [['1', 3, 2]], 'orbit release must not select a triangle');
+
+      handlers.onPointerDown(pointer(1, 1));
+      handlers.onPointerCancel(pointer(1, 1));
+      handlers.onPointerMove(pointer(6, 5));
+      handlers.onPointerUp(pointer(6, 5));
+      assert.equal(orbits.length, 1, 'a cancelled gesture must not keep moving');
+      assert.equal(clicks.length, 1, 'a cancelled gesture must not pick');
+    });
+
+    await act(async () => handlers.onPointerDown(pointer(2, 2)));
     await act(async () => view.update(element(4)));
+    await act(async () => view.root.findByType('canvas').props.onPointerUp(pointer(2, 2)));
+    assert.equal(clicks.length, 1, 'a gesture must not select from a frame invalidated after pointer-down');
     await frameTick();
     await act(async () => view.update(element(5)));
     await frameTick();
