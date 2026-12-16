@@ -2403,6 +2403,30 @@ internal sealed class BridgeCommandService
                 // 网格/骨骼一次返回。与 chrbnd 预览同一套提取逻辑，只是匹配规则
                 // 换成「条目名以 modelName 开头且是 .flver」。
                 var modelName = OptionString("modelName", "");
+                if (OptionBool("nativeSceneProjectionOnly", false))
+                {
+                    // The new scene asks for a uniquely resolved stem within one
+                    // indexed physical MAPBND. Never borrow the legacy fuzzy route.
+                    if (!System.Text.RegularExpressions.Regex.IsMatch(modelName, @"\Am\d{2}_\d{2}_\d{2}_\d{2}_\d{6}\z",
+                            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant))
+                        return BridgeResult<object>.Failed(file, "map", "MAPBND_MODEL_IDENTITY_UNVERIFIED", "需要原图绑定的完整模型名称。");
+                    var exactBinder = ReadBnd4Container(file, oodleRuntimeRoot, out var outerHash);
+                    var candidates = exactBinder.Entries.Where(candidate =>
+                    {
+                        var leaf = Path.GetFileName(candidate.Name.Replace('\\', '/'));
+                        return leaf.Equals(modelName + ".flver", StringComparison.OrdinalIgnoreCase)
+                            || leaf.Equals(modelName + ".flver.dcx", StringComparison.OrdinalIgnoreCase);
+                    }).ToArray();
+                    if (candidates.Length != 1)
+                        return BridgeResult<object>.Failed(file, "map", "MAPBND_MODEL_IDENTITY_UNVERIFIED", "容器中未能唯一定位原 FLVER 条目。");
+                    var exact = candidates[0];
+                    var bytes = exactBinder.GetStoredBytes(exact.Index);
+                    if (IsDcxBytes(bytes)) bytes = DcxNativeDocument.Read(bytes, oodleRuntimeRoot, file).Payload;
+                    var exactFlver = FlverNativeDocument.Read(bytes);
+                    return BuildNativeSceneMesh(file, "map", exactFlver, OptionInt("meshIndex", 0),
+                        OptionInt("maxVertices", 10_000), OptionInt("maxIndices", 30_000), includeSkin: false,
+                        mapBinding: new { modelName, outerHash, binderHash = exactBinder.SourceHash, entryIndex = exact.Index, entryId = exact.Id });
+                }
                 if (string.IsNullOrWhiteSpace(modelName))
                 {
                     return BridgeResult<object>.Failed(file, "map", "MAPBND_MODEL_NAME_MISSING", "需要 modelName 才能定位 mapbnd 内的 FLVER 条目。");
@@ -2901,17 +2925,17 @@ internal sealed class BridgeCommandService
                 var maxVertices = OptionInt("maxVertices", 10_000);
                 var maxIndices = OptionInt("maxIndices", 30_000);
                 var texturePackagePaths = OptionPaths("texturePackagePaths", 8);
+                if (OptionBool("nativeSceneProjectionOnly", false))
+                    return BuildNativeSceneMesh(file, "chr", document, meshIndex, maxVertices, maxIndices, includeSkin: true);
                 if (meshIndex < 0 || meshIndex >= document.Meshes.Count)
                     return BridgeResult<object>.Failed(file, "chr", "FLVER_MESH_INDEX_OUT_OF_RANGE", $"Mesh index {meshIndex} is outside [0,{document.Meshes.Count}).");
                 var sourceMesh = document.Meshes[meshIndex];
-                var projectionOnly = OptionBool("nativeSceneProjectionOnly", false);
-                List<int>? nativePrimitiveStarts = projectionOnly ? new List<int>() : null;
                 var selectedFaceSetIndex = document.GetDisplayFaceSetOrdinal(meshIndex);
                 var selectedFaceSet = document.GetFaceSet(selectedFaceSetIndex);
                 if (sourceMesh.VertexCount == 0 || sourceMesh.FaceSetIndices.Count == 0 || selectedFaceSet?.IndexCount == 0)
                     return BridgeResult<object>.Partial(file, "chr", new[] {
                         new Diagnostic("info", "FLVER_MESH_EMPTY_TOPOLOGY", "Native mesh has no drawable vertices or display triangles; it is not a missing mesh.", BridgeResult<object>.MakeSourceUri(file))
-                    }, new { meshIndex, vertexCount = sourceMesh.VertexCount, indexCount = selectedFaceSet?.IndexCount ?? 0, geometryEmpty = true, sourceHash = projectionOnly ? document.SourceHash : null,
+                    }, new { meshIndex, vertexCount = sourceMesh.VertexCount, indexCount = selectedFaceSet?.IndexCount ?? 0, geometryEmpty = true,
                         materialIndex = sourceMesh.MaterialIndex });
                 if (selectedFaceSet is null)
                     return BridgeResult<object>.Failed(file, "chr", "FLVER_MESH_TOPOLOGY_DECODE_UNAVAILABLE", "Mesh exists but its display FaceSet references or index encoding are unsupported.");
@@ -2920,7 +2944,7 @@ internal sealed class BridgeCommandService
                 var positions = document.GetMeshPositionsBase64(meshIndex, maxVertices);
                 if (positions == null)
                     return BridgeResult<object>.Failed(file, "chr", "FLVER_MESH_POSITION_DECODE_UNAVAILABLE", "Mesh exists but its complete position layout cannot be decoded within the requested bounds.", new { meshIndex, sourceMesh.VertexCount, document.LayoutWarnings, document.UnparsedGaps });
-                var indices = document.GetMeshIndicesBase64(meshIndex, maxIndices, nativePrimitiveStarts: nativePrimitiveStarts);
+                var indices = document.GetMeshIndicesBase64(meshIndex, maxIndices);
                 if (indices == null)
                 {
                     var descriptor = document.GetMeshGeometryDescriptor(meshIndex);
@@ -2928,51 +2952,11 @@ internal sealed class BridgeCommandService
                     if (descriptor is not null && requiredIndices == 0)
                         return BridgeResult<object>.Partial(file, "chr", new[] {
                             new Diagnostic("info", "FLVER_MESH_EMPTY_TOPOLOGY", "Native display FaceSet contains no nondegenerate triangles.", BridgeResult<object>.MakeSourceUri(file))
-                        }, new { meshIndex, vertexCount = sourceMesh.VertexCount, indexCount = selectedFaceSet.IndexCount, geometryEmpty = true, sourceHash = projectionOnly ? document.SourceHash : null,
+                        }, new { meshIndex, vertexCount = sourceMesh.VertexCount, indexCount = selectedFaceSet.IndexCount, geometryEmpty = true,
                         materialIndex = sourceMesh.MaterialIndex });
                     return BridgeResult<object>.Failed(file, "chr", requiredIndices > maxIndices ? "FLVER_MESH_INDEX_LIMIT_EXCEEDED" : "FLVER_MESH_INDEX_DECODE_UNAVAILABLE",
                         $"Mesh exists but complete display indices are unavailable (required={requiredIndices}, maximum={maxIndices}).");
                 }
-                if (nativePrimitiveStarts is not null)
-                {
-                    var map = new byte[checked(nativePrimitiveStarts.Count * 4)];
-                    for (var i = 0; i < nativePrimitiveStarts.Count; i++)
-                        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(map.AsSpan(i * 4, 4), checked((uint)nativePrimitiveStarts[i]));
-
-                    object? exactSkin = null;
-                    if (document.ReadExactUnorm8Skin(meshIndex) is { } rawSkin)
-                    {
-                        try
-                        {
-                            exactSkin = new
-                            {
-                                weights = Convert.ToBase64String(rawSkin.Weights),
-                                joints = Convert.ToBase64String(rawSkin.Bones),
-                                bones = BuildFlverSkeleton(document),
-                            };
-                        }
-                        catch (InvalidDataException)
-                        {
-                            // Static positions still have their own independent evidence.
-                        }
-                    }
-                    // A rendered, downsampled texture does not prove original layer paintability.
-                    return BridgeResult<object>.Partial(file, "chr", Array.Empty<Diagnostic>(), new
-                    {
-                        sourceHash = document.SourceHash,
-                        meshIndex,
-                        faceSet = selectedFaceSetIndex,
-                        materialIndex = sourceMesh.MaterialIndex,
-                        sourceMesh.VertexCount,
-                        indexBytes = document.GetMeshIndexSize(meshIndex) / 8,
-                        indexCount = checked(nativePrimitiveStarts.Count * 3),
-                        positionsBase64 = positions,
-                        indicesBase64 = indices,
-                        nativePrimitivesBase64 = Convert.ToBase64String(map),
-                        exactSkin,
-                    });
-                }
-
                 var uvSets = document.GetMeshUVSetsBase64(meshIndex, maxVertices);
                 var uvs = uvSets?.FirstOrDefault();
                 var normals = document.GetMeshNormalsBase64(meshIndex, maxVertices);
@@ -4567,6 +4551,55 @@ internal sealed class BridgeCommandService
 
     private static string HashHex(byte[] bytes) =>
         Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+
+    private static BridgeResult<object> BuildNativeSceneMesh(
+        string file, string domain, FlverNativeDocument document, int meshIndex,
+        int maximumVertices, int maximumIndices, bool includeSkin, object? mapBinding = null)
+    {
+        if (meshIndex < 0 || meshIndex >= document.Meshes.Count)
+            return BridgeResult<object>.Failed(file, domain, "FLVER_MESH_INDEX_OUT_OF_RANGE", "所选原网格槽不在文件范围内。");
+        var mesh = document.Meshes[meshIndex];
+        var faceSet = document.GetDisplayFaceSetOrdinal(meshIndex);
+        var display = document.GetFaceSet(faceSet);
+        BridgeResult<object> Empty() =>
+            BridgeResult<object>.Partial(file, domain, Array.Empty<Diagnostic>(), new {
+                sourceHash = document.SourceHash, meshIndex, mesh.VertexCount, mesh.MaterialIndex, geometryEmpty = true, mapBinding
+            });
+        if (mesh.VertexCount == 0 || mesh.FaceSetIndices.Count == 0 || display?.IndexCount == 0)
+            return Empty();
+        if (display is null || mesh.VertexCount > maximumVertices)
+            return BridgeResult<object>.Failed(file, domain, "FLVER_MESH_TOPOLOGY_DECODE_UNAVAILABLE", "不能在当前原网格/顶点上限内完整读取拓扑。");
+        var nativePrimitiveStarts = new List<int>();
+        var positions = document.GetMeshPositionsBase64(meshIndex, maximumVertices);
+        var indices = document.GetMeshIndicesBase64(meshIndex, maximumIndices, nativePrimitiveStarts: nativePrimitiveStarts);
+        if ((indices is null || nativePrimitiveStarts.Count == 0) &&
+            document.GetMeshGeometryDescriptor(meshIndex) is { } desc && document.CountDisplayTriangles(desc) == 0)
+            return Empty();
+        if (positions is null || indices is null || nativePrimitiveStarts.Count == 0)
+            return BridgeResult<object>.Failed(file, domain, "FLVER_MESH_TOPOLOGY_DECODE_UNAVAILABLE", "位置、索引或原图元范围不完整。");
+        var starts = new byte[checked(nativePrimitiveStarts.Count * 4)];
+        for (var i = 0; i < nativePrimitiveStarts.Count; i++)
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(starts.AsSpan(i * 4, 4), checked((uint)nativePrimitiveStarts[i]));
+
+        object? exactSkin = null;
+        if (includeSkin && document.ReadExactUnorm8Skin(meshIndex) is { } rawSkin)
+        {
+            try
+            {
+                exactSkin = new {
+                    weights = Convert.ToBase64String(rawSkin.Weights), joints = Convert.ToBase64String(rawSkin.Bones),
+                    bones = BuildFlverSkeleton(document)
+                };
+            }
+            catch (InvalidDataException) { /* Valid geometry does not imply a valid rig. */ }
+        }
+        return BridgeResult<object>.Partial(file, domain, Array.Empty<Diagnostic>(), new {
+            sourceHash = document.SourceHash, meshIndex, faceSet, mesh.MaterialIndex, mesh.VertexCount,
+            indexBytes = document.GetMeshIndexSize(meshIndex) / 8, indexCount = checked(nativePrimitiveStarts.Count * 3),
+            positionsBase64 = positions, indicesBase64 = indices, nativePrimitivesBase64 = Convert.ToBase64String(starts),
+            exactSkin, mapBinding
+        });
+    }
 
     private static (string Code, string Message) SplitHksDiagnostic(string value, string fallbackCode)
     {

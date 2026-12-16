@@ -28,7 +28,7 @@ test('desktop worker opens a Rust projection, publishes a frame and parks its ex
   const key = { family: 'part', offset: '512' };
   const ready = await ask({ kind: 'initialize', projection: {
     source: { mount: 'smoke', resource: 'map', revision: 'one', layer: 'project' },
-    rows: [{ key, label: 'center', position: [0, 0, 0] }],
+    rows: [{ key, label: 'center', position: [0, 0, 0], rotationDegrees: [0, 0, 0], scale: [1, 1, 1] }],
     omitted: 0,
   } });
   const frame = await ask({ kind: 'frame', lease: 'test', layout: { epoch: '1', width: 40, height: 40 },
@@ -63,4 +63,23 @@ test('desktop worker opens a Rust projection, publishes a frame and parks its ex
   await assert.rejects(ask({ kind: 'motion-initialize', project: '{"schema":4}' }), /SCENE_MotionSchema/);
   assert.equal((await ask({ kind: 'motion-sample', time: .5 })).result.frames[0].time, .5);
   assert.deepEqual((await ask({ kind: 'draft', lease: 'test' })).changes.map(change => [change.before, change.after]), [[0, 0x41000000]]);
+
+  const positions = Buffer.alloc(36);
+  [-1,-1,0, 1,-1,0, 0,1,0].forEach((value, index) => positions.writeFloatLE(value, index * 4));
+  const surface = { key, positions, indices: Buffer.from([0,0,1,0,2,0]), sourcePrimitives: Buffer.from([12,0,0,0]),
+    indexBytes: 2, color: [70,120,220], faceSet: 9 };
+  const source = { part: key, modelOffset: '896', resource: 'map-model', revision: 'a'.repeat(64), mesh: 0,
+    materialSlot: 3, faceSet: 9, outerRevision: 'b'.repeat(64), binderEntry: 2 };
+  await assert.rejects(ask({ kind: 'install-map-surface', stamp: picked.state.stamp, projection: { surface, source } }), /SCENE_StaleState/);
+  await assert.rejects(ask({ kind: 'install-map-surface', stamp: rebound.state.stamp,
+    projection: { surface, source: { ...source, faceSet: 11 } } }), /SCENE_InvalidMapSurface/);
+  const shown = await ask({ kind: 'install-map-surface', stamp: rebound.state.stamp, projection: { surface, source } });
+  assert.deepEqual(shown.state.mapSurface, source);
+  assert.deepEqual(shown.state.selected.position, [8, 0, 0]);
+  const geometryFrame = await ask({ kind: 'frame', lease: 'test', layout: { epoch: '2', width: 40, height: 40 },
+    camera: { center: [8, 0, 0], yawRadians: 0, pitchRadians: 0, pixelsPerUnit: 10 } });
+  await ask({ kind: 'present', lease: 'test', frame: geometryFrame.frame });
+  const hit = await ask({ kind: 'pick', lease: 'test', frame: geometryFrame.frame, sequence: '2', x: 20, y: 20 });
+  assert.deepEqual(hit.state.pickedSurface, { faceSet: 9, frameDraw: 0, primitiveStart: 12, vertices: [0,1,2] });
+  assert.equal(hit.state.dirty, true);
 });

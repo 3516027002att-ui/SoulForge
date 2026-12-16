@@ -1,5 +1,5 @@
 import type {
-  NativeMotionFootRequest, NativeMotionResult,
+  NativeMapSurfaceSource, NativeMotionFootRequest, NativeMotionResult,
   NativeSceneAction, NativeSceneBounds, NativeSceneCamera, NativeSceneChange, NativeSceneField,
   NativeSceneFrameStamp, NativeSceneKey, NativeSceneLayout, NativeSceneObject, NativeSceneRigDefinition,
   NativeSceneStamp, NativeSceneState, NativeSkinChange, NativeSkinVertex
@@ -38,12 +38,16 @@ export interface NativeSceneProjection {
   rows: NativeSceneObject[];
   omitted: number;
   surfaces?: NativeSceneSurface[];
+  mapModels?: ReadonlyMap<string, NativeMapModelBinding>;
 }
+export interface NativeMapModelBinding { modelName: string; modelOffset: string }
+export interface NativeMapSurfaceProjection { surface: NativeSceneSurface; source: NativeMapSurfaceSource }
 export type NativeSceneWorkerCommand =
   | { kind: 'initialize'; projection: NativeSceneProjection }
   | { kind: 'rebind' | 'park' }
   | { kind: 'motion-initialize'; project: string }
   | { kind: 'motion-sample'; time: number; foot?: NativeMotionFootRequest }
+  | { kind: 'install-map-surface'; stamp: NativeSceneStamp; projection: NativeMapSurfaceProjection }
   | NativeSceneAction;
 export type NativeSceneWorkerValue =
   | { kind: 'ready'; state: NativeSceneState; total: number; bounds?: NativeSceneBounds }
@@ -73,6 +77,7 @@ export interface NativeSceneInstance {
   draft(): NativeSceneChange[];
   skinVertex(stamp: NativeSceneStamp, slot: number): NativeSkinVertex;
   skinRig(stamp: NativeSceneStamp): NativeSceneRigDefinition;
+  installMapSurface(stamp: NativeSceneStamp, surface: NativeSceneSurface, source: NativeMapSurfaceSource): NativeSceneState;
   skinTransfer(stamp: NativeSceneStamp, slot: number, donor: number, receiver: number,
     units: number, locked: number[]): NativeSceneState;
   skinPose(stamp: NativeSceneStamp, bone: number, degrees: number): NativeSceneState;

@@ -20,6 +20,7 @@ use wire::*;
 #[napi(object)]
 pub struct NativeState {
     pub picked_surface: Option<NativeSurfaceHit>,
+    pub map_surface: Option<NativeMapSurfaceSource>,
     pub skin_available: bool,
     pub stamp: NativeStamp,
     pub selected: Option<NativeObject>,
@@ -64,6 +65,26 @@ pub struct NativeSurface {
     pub skin: Option<NativeFlverSkin>,
 }
 
+#[napi(object)]
+#[derive(Clone)]
+pub struct NativeMapSurfaceSource {
+    pub part: NativeKey,
+    pub model_offset: String,
+    pub resource: String,
+    pub revision: String,
+    pub outer_revision: Option<String>,
+    pub binder_entry: Option<u32>,
+    pub mesh: u32,
+    pub material_slot: i32,
+    pub face_set: u32,
+}
+
+struct MountedSurface {
+    index: usize,
+    marker: DrawItem,
+    source: NativeMapSurfaceSource,
+}
+
 #[napi]
 pub struct NativeScene {
     scene: Scene,
@@ -73,6 +94,7 @@ pub struct NativeScene {
     surface_bounds: Option<([f64; 3], [f64; 3])>,
     picked_surface: Option<NativeSurfaceHit>,
     skin: Option<SkinPreview>,
+    map_surface: Option<MountedSurface>,
 }
 
 #[napi]
@@ -151,6 +173,7 @@ impl NativeScene {
                 surface_bounds: bounds,
                 picked_surface: None,
                 skin,
+                map_surface: None,
             });
         }
         let mesh = Arc::new(marker_mesh(marker_size(&scene))?);
@@ -175,6 +198,7 @@ impl NativeScene {
             surface_bounds: None,
             picked_surface: None,
             skin: None,
+            map_surface: None,
         })
     }
 
@@ -187,6 +211,10 @@ impl NativeScene {
     pub fn state(&self) -> NativeState {
         NativeState {
             picked_surface: self.picked_surface.clone(),
+            map_surface: self
+                .map_surface
+                .as_ref()
+                .map(|surface| surface.source.clone()),
             skin_available: self.skin.is_some(),
             stamp: self.scene.stamp().into(),
             selected: self
@@ -366,6 +394,81 @@ impl NativeScene {
             .unwrap_or_default()
     }
 
+    /// The host already established the exact MSB model reference and geometry
+    /// custody. Only the currently selected, fully placed part may install it.
+    #[napi]
+    pub fn install_map_surface(
+        &mut self,
+        stamp: NativeStamp,
+        input: NativeSurface,
+        source: NativeMapSurfaceSource,
+    ) -> Result<NativeState> {
+        let stamp = stamp.try_into()?;
+        self.assert_current(stamp)?;
+        let key = ObjectKey::try_from(input.key)?;
+        if self.surface_ordinals.is_some()
+            || key.family != soulforge_scene::Family::Part
+            || ObjectKey::try_from(source.part.clone())? != key
+            || self.scene.selection() != Some(key)
+            || source.face_set != input.face_set
+            || source.resource.is_empty()
+            || source.resource.len() > 1024
+            || source.revision.len() != 64
+            || !source.revision.bytes().all(|ch| ch.is_ascii_hexdigit())
+            || source.binder_entry.is_some() != source.outer_revision.is_some()
+            || source
+                .outer_revision
+                .as_ref()
+                .is_some_and(|rev| rev.len() != 64 || !rev.bytes().all(|ch| ch.is_ascii_hexdigit()))
+            || number_id(&source.model_offset)? == 0
+            || input.skin.is_some()
+        {
+            return Err(invalid("InvalidMapSurface"));
+        }
+        let placed = self
+            .scene
+            .transform(key)
+            .ok_or_else(|| invalid("MissingObject"))?;
+        if placed.rotation_degrees.is_none() || placed.scale.is_none() {
+            return Err(invalid("UnsupportedField"));
+        }
+        let index = self
+            .draws
+            .iter()
+            .position(|draw| draw.key == key)
+            .ok_or_else(|| invalid("MissingObject"))?;
+        let mesh = Arc::new(decode_surface(
+            input.positions,
+            input.indices,
+            input.source_primitives,
+            input.index_bytes,
+        )?);
+        let color = <[u32; 3]>::try_from(input.color).map_err(|_| invalid("InvalidColor"))?;
+        if color.into_iter().any(|channel| channel > 255) {
+            return Err(invalid("InvalidColor"));
+        }
+        self.scene.revise_projection(stamp).map_err(rejected)?;
+        if let Some(previous) = self.map_surface.take() {
+            self.draws[previous.index] = previous.marker;
+        }
+        let marker = std::mem::replace(
+            &mut self.draws[index],
+            DrawItem {
+                key,
+                mesh,
+                role: DrawRole::Surface,
+                color: color.map(|value| value as u8),
+            },
+        );
+        self.map_surface = Some(MountedSurface {
+            index,
+            marker,
+            source,
+        });
+        self.picked_surface = None;
+        Ok(self.state())
+    }
+
     #[napi]
     pub fn frame(&mut self, layout: NativeLayout, camera: NativeCamera) -> Result<NativeImage> {
         let output = self
@@ -410,7 +513,17 @@ impl NativeScene {
             let HitElement::Surface(primitive_start) = hit.element else {
                 return None;
             };
-            let face_set = *self.surface_ordinals.as_ref()?.get(hit.draw as usize)?;
+            let face_set = self
+                .surface_ordinals
+                .as_ref()
+                .and_then(|items| items.get(hit.draw as usize))
+                .copied()
+                .or_else(|| {
+                    self.map_surface
+                        .as_ref()
+                        .filter(|item| item.index == hit.draw as usize)
+                        .map(|item| item.source.face_set)
+                })?;
             let vertices = self
                 .draws
                 .get(hit.draw as usize)?

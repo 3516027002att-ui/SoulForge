@@ -118,6 +118,33 @@ export function NativeMapPanel({ invoke, resource, label, exit, mode = 'map' }: 
   }
 
   function selected(): NativeSceneObject | undefined { return state?.selected; }
+  async function loadSelectedSurface(): Promise<void> {
+    if (!opened || !state || state.selected?.key.family !== 'part' || mutating.current) return;
+    const here = generation.current;
+    const selection = state.selected.key;
+    mutating.current = true;
+    setBusy(true);
+    setMessage('正在核对并读取选中模型的首个原网格…');
+    try {
+      // Do not block viewport frames on the format reader. Delivery still
+      // consumes the original state stamp, so it cannot attach to a new part.
+      const reply = await invoke({ kind: 'map-surface', lease: opened.lease, stamp: state.stamp, key: selection });
+      if (here !== generation.current) return;
+      if (!reply.ok) {
+        if (reply.code === 'source-unavailable') setMessage('没有核对到该部件的原模型或首个可画网格，继续显示位置标记。');
+        else fail(reply.code);
+        return;
+      }
+      if (reply.kind !== 'state') { fail('worker-failed'); return; }
+      setState(reply.state);
+      setMessage('已显示选中部件的首个原网格。其他部件仍为位置标记。');
+    } catch {
+      if (here === generation.current) fail('worker-failed');
+    } finally {
+      mutating.current = false;
+      setBusy(false);
+    }
+  }
   function confirmField(event: FormEvent<HTMLFormElement>, field: NativeSceneField, fieldId: string): void {
     event.preventDefault();
     const current = selected();
@@ -169,7 +196,7 @@ export function NativeMapPanel({ invoke, resource, label, exit, mode = 'map' }: 
     toolbar={<div className="native-map-toolbar">
       <button type="button" className="button" onClick={exit}>返回原视口</button>
       <strong>{label}</strong>
-      <span>{mode === 'model' ? '原网格预览 · 中性材料 · 支持的权重仅编辑草稿' : '软件摆放预览 · 标记代表对象位置 · 仅草稿'}</span>
+      <span>{mode === 'model' ? '原网格预览 · 中性材料 · 支持的权重仅编辑草稿' : '软件摆放预览 · 可读取选中原网格 · 仅草稿'}</span>
       {mode === 'model' && <form className="native-map-toolbar" onSubmit={event => {
         event.preventDefault();
         if (/^(0|[1-9][0-9]*)$/.test(meshName) && Number(meshName) <= 65_535) {
@@ -231,6 +258,11 @@ export function NativeMapPanel({ invoke, resource, label, exit, mode = 'map' }: 
         children: <div className="native-map-properties">
           {!current && <p>在左栏或画面选择对象</p>}
           {mode === 'map' && current && <><p>{current.label || '未命名'} · {current.key.offset}</p>
+            {current.key.family === 'part' && <button type="button" className="button" disabled={busy}
+              onClick={() => void loadSelectedSurface()}>读取首个原网格</button>}
+            {state?.mapSurface?.part.offset === current.key.offset && current.key.family === 'part' && <p>
+              原模型槽 {state.mapSurface.modelOffset} · 网格 {state.mapSurface.mesh} · 材质槽 {state.mapSurface.materialSlot}
+            </p>}
             {AXES.map((axis, index) => {
               const field = `position-${axis}` as const;
               const fieldId = `${currentId}:${field}`;
@@ -246,7 +278,7 @@ export function NativeMapPanel({ invoke, resource, label, exit, mode = 'map' }: 
           </>}
 
           {mode === 'model' && current && <p>{current.label}</p>}
-          {mode === 'model' && state?.pickedSurface && <p>
+          {state?.pickedSurface && <p>
             面集 {state.pickedSurface.faceSet} · 原索引起点 {state.pickedSurface.primitiveStart}
           </p>}
           {mode === 'model' && opened && state && <NativeSkinControls lease={opened.lease} state={state}

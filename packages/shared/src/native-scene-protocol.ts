@@ -26,6 +26,11 @@ export interface NativeSceneState {
   dirty: boolean;
   skinAvailable?: boolean;
   pickedSurface?: { faceSet: number; primitiveStart: number; frameDraw: number; vertices: number[] };
+  mapSurface?: NativeMapSurfaceSource;
+}
+export interface NativeMapSurfaceSource {
+  part: NativeSceneKey; modelOffset: string; resource: string; revision: string;
+  outerRevision?: string; binderEntry?: number; mesh: number; materialSlot: number; faceSet: number;
 }
 export interface NativeSceneBounds { min: NativeSceneVector; max: NativeSceneVector }
 export interface NativeSceneChange {
@@ -133,6 +138,7 @@ export type NativeSceneRequest =
   | { kind: 'availability' }
   | { kind: 'open-map'; resource: string }
   | { kind: 'open-model'; resource: string; mesh: number }
+  | { kind: 'map-surface'; lease: string; stamp: NativeSceneStamp; key: NativeSceneKey }
   | { kind: 'discard'; lease: string }
   | { kind: 'park'; lease: string }
   | { kind: 'list'; lease: string; first: number; size: number }
@@ -148,7 +154,7 @@ export type NativeSceneRequest =
   | { kind: 'skin-pose'; lease: string; stamp: NativeSceneStamp; bone: number; degrees: number }
   | { kind: 'undo' | 'redo'; lease: string; stamp: NativeSceneStamp };
 
-export type NativeSceneAction = Exclude<NativeSceneRequest, NativeMotionRequest | { kind: 'availability' | 'open-map' | 'open-model' | 'discard' | 'park' }>;
+export type NativeSceneAction = Exclude<NativeSceneRequest, NativeMotionRequest | { kind: 'availability' | 'open-map' | 'open-model' | 'discard' | 'park' | 'map-surface' }>;
 
 export type NativeSceneFailure =
   | 'unavailable' | 'invalid' | 'busy' | 'source-unavailable' | 'stale'
@@ -235,6 +241,7 @@ export function decodeNativeSceneRequest(input: unknown): NativeSceneRequest {
   }
   const lease = text(r.lease, 64);
   switch (kind) {
+    case 'map-surface': return { kind, lease, stamp: stamp(r.stamp), key: key(r.key) };
     case 'motion-close': return { kind, lease };
     case 'motion-sample': {
       const time = number(r.time);

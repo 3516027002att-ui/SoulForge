@@ -23,6 +23,14 @@ function ready(active: NativeSceneInstance): NativeSceneWorkerValue {
   const bounds = active.bounds();
   return { kind: 'ready', state: active.state(), total, ...(bounds ? { bounds } : {}) };
 }
+function toNativeSurface(surface: NativeSceneSurface): NativeSceneSurface {
+  const buffer = (bytes: Uint8Array) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  return {
+    ...surface, positions: buffer(surface.positions), indices: buffer(surface.indices),
+    sourcePrimitives: buffer(surface.sourcePrimitives),
+    ...(surface.skin ? { skin: { ...surface.skin, weights: buffer(surface.skin.weights), joints: buffer(surface.skin.joints) } } : {}),
+  };
+}
 
 function dispatch(command: NativeSceneWorkerCommand): NativeSceneWorkerValue {
   if (command.kind === 'motion-initialize') {
@@ -45,12 +53,7 @@ function dispatch(command: NativeSceneWorkerCommand): NativeSceneWorkerValue {
     return { kind: 'motion', result: motion.sample([command.time], command.foot) };
   }
   if (command.kind === 'initialize') {
-    const buffer = (bytes: Uint8Array) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const surfaces = command.projection.surfaces?.map(surface => ({
-      ...surface, positions: buffer(surface.positions), indices: buffer(surface.indices),
-      sourcePrimitives: buffer(surface.sourcePrimitives),
-      ...(surface.skin ? { skin: { ...surface.skin, weights: buffer(surface.skin.weights), joints: buffer(surface.skin.joints) } } : {}),
-    }));
+    const surfaces = command.projection.surfaces?.map(toNativeSurface);
     scene = new binding.NativeScene(command.projection.source, command.projection.rows, surfaces);
     total = command.projection.rows.length;
     parked = false;
@@ -70,6 +73,8 @@ function dispatch(command: NativeSceneWorkerCommand): NativeSceneWorkerValue {
   if (command.kind === 'draft') return { kind: 'draft', changes: scene.draft(), weights: scene.skinDraft() };
   if (parked) throw new Error('SCENE_Closed');
   switch (command.kind) {
+    case 'install-map-surface': return { kind: 'state', state: scene.installMapSurface(command.stamp,
+      toNativeSurface(command.projection.surface), command.projection.source) };
     case 'list': return { kind: 'list', rows: scene.list(command.first, command.size) };
     case 'frame': {
       const frame = scene.frame(command.layout, command.camera);

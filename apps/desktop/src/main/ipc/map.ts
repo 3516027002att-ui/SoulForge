@@ -2,8 +2,9 @@ import { app, type IpcMainInvokeEvent } from 'electron';
 import { dirname, join } from 'node:path';
 import { runBridge } from '@soulforge/core';
 import { createNativeSceneService } from '../services/nativeSceneService.js';
-import { buildNativeMapPlacement } from '../nativeSceneMapProjection.js';
+import { buildNativeMapPlacement, getNativeMapRevision, selectNativeMapAsset } from '../nativeSceneMapProjection.js';
 import { buildNativeModelSurface } from '../nativeSceneModelProjection.js';
+import { buildNativeSelectedMapSurface } from '../nativeSceneMapAsset.js';
 import type { RunBridgeCancellationTerminalReceipt, WriteConfirmationPort } from '@soulforge/core';
 import type { Diagnostic } from '@soulforge/shared';
 import type { TrustedIpcHandle } from './registration.js';
@@ -241,6 +242,32 @@ export function registerMapIpcHandlers(deps: MapIpcDeps): void {
       : join(app.getAppPath(), '.native', 'scene_engine.node'),
     workerFile: join(app.getAppPath(), 'out', 'main', 'nativeSceneWorker.js'),
     currentMount,
+    loadMapSurface: async (mount, resource, revision, part, binding, signal) => {
+      const session = deps.activeSession;
+      const mapFile = deps.indexedFiles.filter(file => file.sourceUri === resource && file.game === 'sekiro');
+      const map = mapFile.length === 1 ? mapFile[0] : undefined;
+      if (!session || !map || signal.aborted || mount !== currentMount()) return undefined;
+      const latest = await service.readMsbDocument(resource);
+      if (getNativeMapRevision(latest) !== revision || signal.aborted || mount !== currentMount()) return undefined;
+      const asset = selectNativeMapAsset(map.relativePath, binding, deps.indexedFiles.filter(file => file.game === 'sekiro'), file =>
+        session.isOverlayPath(file.absolutePath) ? 'overlay' : session.isBasePath(file.absolutePath) ? 'base' : undefined);
+      if (!asset) return undefined;
+      const roots = await deps.verifiedReadRoots(session, dirname(asset.file.absolutePath));
+      if (roots.diagnostics.length || signal.aborted || mount !== currentMount()) return undefined;
+      const result = await runBridge<Record<string, unknown>>({
+        command: asset.kind === 'flver' ? 'read-flver-mesh' : 'read-map-part-flver-preview',
+        filePath: asset.file.absolutePath, allowedRoots: roots.allowedRoots, timeoutMs: 120_000, signal,
+        ...(session.layers.baseRoot ? { oodleRuntimeRoot: session.layers.baseRoot } : {}),
+        commandOptions: { modelName: asset.stem, meshIndex: 0, maxVertices: 100_000,
+          maxIndices: 300_000, nativeSceneProjectionOnly: true },
+      });
+      const current = deps.indexedFiles.filter(file => file.sourceUri === asset.file.sourceUri);
+      if (signal.aborted || deps.activeSession !== session || mount !== currentMount() ||
+          current.length !== 1 || current[0]?.id !== asset.file.id || current[0].absolutePath !== asset.file.absolutePath) return undefined;
+      return buildNativeSelectedMapSurface({ mount, resource: asset.file.sourceUri, layer: asset.layer,
+        part, binding, kind: asset.kind, stem: asset.stem,
+        response: { ok: result.parseStatus !== 'failed' && result.parseStatus !== 'unsupported', data: result.data } });
+    },
     loadMap: async (mount, resource) => {
       const session = deps.activeSession;
       const candidates = deps.indexedFiles.filter(file => file.sourceUri === resource

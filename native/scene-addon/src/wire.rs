@@ -34,6 +34,7 @@ impl TryFrom<NativeSource> for Source {
 }
 
 #[napi(object)]
+#[derive(Clone)]
 pub struct NativeKey {
     pub family: String,
     pub offset: String,

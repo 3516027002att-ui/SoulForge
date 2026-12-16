@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { Worker } from 'node:worker_threads';
-import { decodeNativeSceneRequest, type NativeSceneFailure, type NativeSceneReply } from '@soulforge/shared';
+import { decodeNativeSceneRequest, type NativeSceneFailure, type NativeSceneKey, type NativeSceneReply } from '@soulforge/shared';
 import type {
-  NativeSceneProjection, NativeSceneWorkerCommand, NativeSceneWorkerReply, NativeSceneWorkerValue,
+  NativeMapModelBinding, NativeMapSurfaceProjection, NativeSceneProjection,
+  NativeSceneWorkerCommand, NativeSceneWorkerReply, NativeSceneWorkerValue,
 } from '../nativeSceneWorkerTypes.js';
 
 interface Owner { id: number; once(event: 'destroyed', callback: () => void): unknown }
@@ -69,6 +70,8 @@ interface Slot {
   omitted: number;
   lease: string;
   dirty: boolean;
+  mapModels?: ReadonlyMap<string, NativeMapModelBinding>;
+  surfaceLoad?: AbortController;
 }
 
 interface OwnerEntry {
@@ -85,6 +88,10 @@ interface NativeSceneServiceOptions {
   currentMount(): string | undefined;
   loadMap(mount: string, resource: string): Promise<NativeSceneProjection | undefined>;
   loadModel(mount: string, resource: string, mesh: number): Promise<NativeSceneProjection | undefined>;
+  loadMapSurface(
+    mount: string, resource: string, revision: string, part: NativeSceneKey,
+    binding: NativeMapModelBinding, signal: AbortSignal,
+  ): Promise<NativeMapSurfaceProjection | undefined>;
 }
 const reject = (code: NativeSceneFailure): NativeSceneReply => ({ ok: false, code });
 
@@ -99,6 +106,7 @@ export function createNativeSceneService(options: NativeSceneServiceOptions) {
     owners.set(owner.id, entry);
     owner.once('destroyed', () => {
       entry.destroyed = true;
+      entry.slot?.surfaceLoad?.abort();
       entry.slot?.worker.close();
       entry.motion?.worker.close();
       if (owners.get(owner.id) === entry) owners.delete(owner.id);
@@ -144,13 +152,15 @@ export function createNativeSceneService(options: NativeSceneServiceOptions) {
         return reject('source-unavailable');
       }
       candidate = new SceneWorker(options.workerFile, options.addonFile);
-      const response = await candidate.send({ kind: 'initialize', projection });
+      const { mapModels, ...workerProjection } = projection;
+      const response = await candidate.send({ kind: 'initialize', projection: workerProjection });
       if (entry.destroyed || mount !== options.currentMount()) return reject('stale');
       if (response.kind !== 'ready') return reject('worker-failed');
       const slot = {
         worker: candidate, mount, resource, viewKey, revision: projection.source.revision,
-        omitted: projection.omitted, lease: randomUUID(), dirty: false,
+        omitted: projection.omitted, lease: randomUUID(), dirty: false, ...(mapModels ? { mapModels } : {}),
       };
+      existing?.surfaceLoad?.abort();
       existing?.worker.close();
       entry.slot = slot;
       candidate = undefined;
@@ -209,12 +219,40 @@ export function createNativeSceneService(options: NativeSceneServiceOptions) {
       const slot = entry.slot;
       if (!slot || request.lease !== slot.lease) return reject('stale');
       if (request.kind === 'discard') {
+        slot.surfaceLoad?.abort();
         slot.worker.close();
         delete entry.slot;
         return { ok: true, kind: 'closed' };
       }
       const mount = options.currentMount();
       if (request.kind !== 'draft' && request.kind !== 'park' && slot.mount !== mount) return reject('stale');
+      if (request.kind === 'map-surface') {
+        const binding = request.key.family === 'part' ? slot.mapModels?.get(request.key.offset) : undefined;
+        if (!binding) return reject('source-unavailable');
+        slot.surfaceLoad?.abort();
+        const load = new AbortController();
+        slot.surfaceLoad = load;
+        try {
+          const projection = await options.loadMapSurface(
+            slot.mount, slot.resource, slot.revision, request.key, binding, load.signal,
+          );
+          if (load.signal.aborted || entry.destroyed || entry.slot !== slot ||
+              slot.mount !== options.currentMount() || slot.lease !== request.lease) return reject('stale');
+          if (!projection) return reject('source-unavailable');
+          const response = await slot.worker.send({ kind: 'install-map-surface', stamp: request.stamp, projection });
+          if (load.signal.aborted || entry.destroyed || entry.slot !== slot ||
+              slot.mount !== options.currentMount() || slot.lease !== request.lease) return reject('stale');
+          if (response.kind !== 'state') return reject('worker-failed');
+          slot.dirty = response.state.dirty;
+          return { ok: true, ...response };
+        } catch (error) {
+          if (load.signal.aborted) return reject('stale');
+          throw error;
+        } finally {
+          if (slot.surfaceLoad === load) delete slot.surfaceLoad;
+        }
+      }
+      if (request.kind === 'park') slot.surfaceLoad?.abort();
       const response = await slot.worker.send(request);
       if (entry.destroyed || entry.slot !== slot || request.lease !== slot.lease) return reject('stale');
       if (response.kind === 'state') slot.dirty = response.state.dirty;
@@ -234,7 +272,7 @@ export function createNativeSceneService(options: NativeSceneServiceOptions) {
         case 'SCENE_UnsupportedField': case 'SCENE_UnsupportedWeights': case 'SCENE_LockedInfluence':
           return reject('unsupported-field');
         case 'SCENE_InvalidNumber': case 'SCENE_InvalidIdentity': case 'SCENE_InvalidLayout':
-        case 'SCENE_InvalidCamera': case 'SCENE_InvalidPage': case 'SCENE_MotionSchema':
+        case 'SCENE_InvalidCamera': case 'SCENE_InvalidPage': case 'SCENE_MotionSchema': case 'SCENE_InvalidMapSurface':
         case 'SCENE_InvalidClip': case 'SCENE_InvalidBoneSlot': case 'SCENE_MissingBone':
         case 'SCENE_InvalidRootPolicy': case 'SCENE_InvalidRootTrack': case 'SCENE_InvalidVectorLength':
         case 'SCENE_InvalidTransform': case 'SCENE_DuplicateBone': case 'SCENE_Cycle':
