@@ -32,7 +32,7 @@ import type {
 } from '@soulforge/shared';
 import { stageBridgeOutput, type BridgeStagingDiagnostic } from './bridgeStaging.js';
 import type { SaveRawResourceResult } from './saveRawResource.js';
-import type { NativeDocumentLocator } from './nativeDocumentLocator.js';
+import { selectedNativeDocumentFormat, type NativeDocumentLocator } from './nativeDocumentLocator.js';
 
 // ---------------------------------------------------------------------------
 // §14.4 locator → 编辑器能力（DOCSTORE-04）
@@ -117,22 +117,17 @@ export function mutationCapabilityForLocator(locator: NativeDocumentLocator): {
   readOperations: readonly ReadOperationId[];
   writeOperations: readonly WriteOperationId[];
 } {
-  // 容器 bnd4 文档的 leafDocumentStableId 是 'bnd4-root'（无 confirmed child）
-  // 或 'bnd4:{index}:{hash}'（有 child）；loose 文件是 'loose:{format}'。
-  const leaf = locator.leafDocumentStableId === 'bnd4-root'
-    || locator.leafDocumentStableId.startsWith('bnd4:')
-    ? 'bnd4'
-    : locator.layers[locator.layers.length - 1]?.formatId ?? 'unknown';
+  const leaf = selectedNativeDocumentFormat(locator);
   if (leaf === 'bnd4') {
     const role = locator.containerRole;
     return {
       readOperations: READ_OPS_BY_BND_ROLE[role] ?? [],
-      writeOperations: WRITE_OPS_BY_BND_ROLE[role] ?? []
+      writeOperations: locator.sourceVariant === 'overlay' ? (WRITE_OPS_BY_BND_ROLE[role] ?? []) : []
     };
   }
   return {
     readOperations: READ_OPS_BY_LEAF[leaf] ?? [],
-    writeOperations: WRITE_OPS_BY_LEAF[leaf] ?? []
+    writeOperations: locator.sourceVariant === 'overlay' ? (WRITE_OPS_BY_LEAF[leaf] ?? []) : []
   };
 }
 

@@ -4282,15 +4282,16 @@ internal sealed class BridgeCommandService
             var confirmedStackIds = new List<string>();
             byte[] payload = source;
             var layerIndex = 0;
+            int? wrapperLayerIndex = null;
 
-            if (source.AsSpan(0, 4).SequenceEqual("DCX\0"u8))
+            if (source.AsSpan().StartsWith("DCX\0"u8))
             {
                 DcxNativeDocument dcx;
                 try
                 {
-                    dcx = DcxNativeDocument.Read(file, oodleRuntimeRoot);
+                    dcx = DcxNativeDocument.Read(source, oodleRuntimeRoot, file);
                 }
-                catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException or InvalidDataException)
+                catch (OodleRuntimeUnavailableException ex)
                 {
                     // KRAK 且 Oodle runtime 未挂载/版本不匹配 → 运行时缺失，
                     // 按「可重试的 blocked」返回，不伪装成格式失败。
@@ -4299,14 +4300,17 @@ internal sealed class BridgeCommandService
                         new { compressionRuntime = "oodle-unavailable", retryable = true });
                 }
                 var dcxFormatId = dcx.CompressionFormat == "KRAK" ? "dcx-krak" : "dcx-dflt";
-                layers.Add(new BridgeDocumentLocatorLayerDto(layerIndex++, dcxFormatId, "bridge", null, null));
+                wrapperLayerIndex = layerIndex++;
+                layers.Add(new BridgeDocumentLocatorLayerDto(wrapperLayerIndex.Value, null, dcxFormatId, "bridge", null, null));
                 payload = dcx.Payload;
             }
 
-            if (payload.AsSpan(0, 4).SequenceEqual("BND4"u8))
+            if (payload.AsSpan().StartsWith("BND4"u8))
             {
                 var binder = Bnd4NativeDocument.Read(payload);
                 var containerRole = GuessContainerRole(binder, file);
+                var binderLayerIndex = layerIndex++;
+                layers.Add(new BridgeDocumentLocatorLayerDto(binderLayerIndex, wrapperLayerIndex, "bnd4", "bridge", null, null));
                 // 冲突判定按「原始 entry 名」分组：同名 child（含 DuplicateOrdinal
                 // 重复名）只要出现两个不兼容 confirmed leaf 即 conflict，禁止静默单选。
                 var leafByName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -4339,6 +4343,7 @@ internal sealed class BridgeCommandService
                         confirmedStackIds.Add(stackId);
                         childLayers.Add(new BridgeDocumentLocatorLayerDto(
                             layerIndex++,
+                            binderLayerIndex,
                             leaf,
                             "bridge",
                             stableEntryId,
@@ -4353,6 +4358,7 @@ internal sealed class BridgeCommandService
                         // suffix-only 或未知 magic：只作为容器 child 存在，不构成 confirmed leaf。
                         childLayers.Add(new BridgeDocumentLocatorLayerDto(
                             layerIndex++,
+                            binderLayerIndex,
                             "unknown",
                             "bridge",
                             stableEntryId,
@@ -4364,7 +4370,6 @@ internal sealed class BridgeCommandService
                     }
                 }
 
-                layers.Add(new BridgeDocumentLocatorLayerDto(layerIndex++, "bnd4", "bridge", null, null));
                 layers.AddRange(childLayers);
 
                 var leafFormatId = childLayers.Count > 0
@@ -4404,7 +4409,7 @@ internal sealed class BridgeCommandService
                 return BridgeResult<object>.Failed(file, resourceKind, "LOCATOR_FORMAT_UNCONFIRMED",
                     "输入内容没有可确认的 native magic；suffix/path 只构成 candidate，不构成 confirmed stack。");
             }
-            layers.Add(new BridgeDocumentLocatorLayerDto(0, looseLeaf, "bridge", null, null));
+            layers.Add(new BridgeDocumentLocatorLayerDto(layerIndex, wrapperLayerIndex, looseLeaf, "bridge", null, null));
             var looseStackId = $"locator:{outerHash[..12]}:loose";
             var looseValue = new
             {
@@ -4450,6 +4455,8 @@ internal sealed class BridgeCommandService
     /// </summary>
     private sealed record BridgeDocumentLocatorLayerDto(
         int LayerIndex,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)]
+        int? ParentLayerIndex,
         string FormatId,
         string ConfirmedBy,
         string? ChildStableId,

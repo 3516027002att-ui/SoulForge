@@ -1,0 +1,11 @@
+[package]
+name = "soulforge-scene"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+license = "Apache-2.0"
+description = "In-process scene and editing kernel for SoulForge"
+
+[lib]
+path = "src/lib.rs"

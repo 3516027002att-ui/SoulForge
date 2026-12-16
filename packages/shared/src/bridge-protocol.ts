@@ -241,6 +241,7 @@ export interface BridgeCapabilityMatrix {
  */
 export interface BridgeDocumentLocatorLayerDto {
   readonly layerIndex: number;
+  readonly parentLayerIndex: number | null;
   readonly formatId: string;
   readonly confirmedBy: 'bridge';
   readonly childStableId: string | null;

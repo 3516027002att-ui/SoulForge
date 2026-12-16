@@ -89,19 +89,22 @@ export function createDocumentService(input: DocumentServiceDeps) {
     const open = async (owner: DocumentOwner, rawRequest: unknown): Promise<EditorDocumentResult<OpenEditorDocumentValue>> => {
         const request = decodeOpenEditorDocumentRequest(rawRequest);
         const ownerKey = owner();
-        if (!deps.activeSession || !deps.activeWorkspaceSessionId) {
-            return editorDocumentFailure('runtime-blocked', true);
-        }
-        const file = deps.indexedFiles.find((item) => item.sourceUri === request.document.resourceId);
-        if (!file)
-            return editorDocumentFailure('not-found', false);
+        const session = deps.activeSession;
+        const mountId = deps.activeWorkspaceSessionId;
+        if (!session || !mountId) return editorDocumentFailure('runtime-blocked', true);
+        const sourceVariantOf = (path: string) => session.isOverlayPath(path) ? 'overlay'
+            : session.isBasePath(path) ? 'base' : null;
+        const matches = deps.indexedFiles.filter(item => item.sourceUri === request.document.resourceId
+            && sourceVariantOf(item.absolutePath) === request.document.sourceVariant);
+        const file = matches.length === 1 ? matches[0] : undefined;
+        if (!file) return editorDocumentFailure('not-found', false);
         const allowedKinds = DOMAIN_RESOURCE_KINDS[request.document.domain] ?? [];
         if (!allowedKinds.includes(file.resourceKind))
             return editorDocumentFailure('not-found', false);
-        const storage = deps.durableStoragePaths(deps.activeSession.meta.workspaceId);
+        const storage = deps.durableStoragePaths(session.meta.workspaceId);
         // ROOT-07：locator probe 可能解包 DCX 到 staging——先 mkdir/realpath/
         // boundary 验证再注册，绝不把不存在的目录交给 Bridge。
-        const roots = await prepareBridgeRoots(deps.bridgeRootSession(deps.activeSession, storage), 'stage');
+        const roots = await prepareBridgeRoots(deps.bridgeRootSession(session, storage), 'stage');
         if (!roots.ok)
             return editorDocumentFailure('runtime-blocked', true);
         const probe = await runBridge<BridgeDocumentLocatorValue>({
@@ -109,17 +112,22 @@ export function createDocumentService(input: DocumentServiceDeps) {
             filePath: file.absolutePath,
             resourceUri: file.sourceUri,
             allowedRoots: [...roots.allowedRoots],
-            ...(deps.activeSession.layers.baseRoot ? { oodleRuntimeRoot: deps.activeSession.layers.baseRoot } : {}),
+            ...(session.layers.baseRoot ? { oodleRuntimeRoot: session.layers.baseRoot } : {}),
             timeoutMs: 60000
         });
+        if (deps.activeSession !== session || deps.activeWorkspaceSessionId !== mountId) {
+            return editorDocumentFailure('runtime-blocked', true);
+        }
         if (probe.parseStatus === 'failed' || probe.data === undefined) {
-            return editorDocumentFailure('native-open-failed', false);
+            return probe.diagnostics.some(item => item.code === 'LOCATOR_RUNTIME_BLOCKED')
+                ? editorDocumentFailure('runtime-blocked', true)
+                : editorDocumentFailure('native-open-failed', false);
         }
         const outcome = buildNativeDocumentLocator({
-            outerResourceId: probe.data.outerResourceId,
+            outerResourceId: JSON.stringify([mountId, file.id]),
             outerSourceUri: file.sourceUri,
-            sourceVariant: 'overlay',
-            expectedOuterRevision: file.sha256 ? `scan:${file.sha256.slice(0, 16)}` : 'scan:unknown',
+            sourceVariant: request.document.sourceVariant,
+            expectedOuterRevision: `bridge:${probe.data.outerHash}`,
             bridgeValue: probe.data
         });
         if (outcome.kind === 'blocked')

@@ -1,25 +1,18 @@
-/**
- * NATIVE-03: Bridge-confirmed native document locator（§14.4 core-internal）。
- *
- * core 内部专用，绝不通过 shared/preload 导出：locator 携带 main-only 的
- * outerSourceUri，renderer 永远只消费 opaque document handle。
- *
- * 本模块只解释 Bridge probe 返回的脱敏结果（bridge-protocol.ts 的
- * BridgeDocumentLocatorValue）；suffix/path hint 永远不能构造层。冲突
- * （同一 child 两个不兼容 confirmed leaf）必须失败关闭，禁止静默单选。
- */
+/** Interpret only the topology emitted by the native format authority. */
 import type {
+  BridgeDocumentLocatorLayerDto,
   BridgeDocumentLocatorValue,
   ContainerRole,
   NativeFormatId
 } from '@soulforge/shared';
 
-// §14.4 逐字契约（core internal only；NativeDocumentLocatorLayer 的
-// formatId 是 Exclude<NativeFormatId, 'unknown'>）
 export interface NativeDocumentLocatorLayer {
   readonly layerIndex: number;
-  readonly formatId: Exclude<NativeFormatId, 'unknown'>;
+  readonly formatId: NativeFormatId;
+  /** Always supplied by a validated bridge reply. Legacy internal fixtures may omit it. */
+  readonly parentLayerIndex?: number | null;
   readonly entry: null | {
+    /** Derived alias retained for old internal callers. */
     readonly parentLayerIndex: number;
     readonly stableEntryId: string;
     readonly entryIndex: number;
@@ -36,7 +29,9 @@ export interface NativeDocumentLocator {
   readonly expectedOuterRevision: string;
   readonly expectedOuterHash: string;
   readonly containerRole: ContainerRole;
+  /** Complete discovered directory, including slots whose format is still unknown. */
   readonly layers: readonly NativeDocumentLocatorLayer[];
+  /** The explicitly opened item, not a guess made from the directory order. */
   readonly leafDocumentStableId: string;
 }
 
@@ -52,6 +47,8 @@ export interface BuildNativeDocumentLocatorInput {
   readonly sourceVariant: 'overlay' | 'base';
   readonly expectedOuterRevision: string;
   readonly bridgeValue: BridgeDocumentLocatorValue;
+  /** Host-selected original slot from the same directory; omission opens the binder itself. */
+  readonly selectedEntryStableId?: string;
 }
 
 const CONTAINER_ROLES = new Set<ContainerRole>([
@@ -59,37 +56,28 @@ const CONTAINER_ROLES = new Set<ContainerRole>([
   'behavior-binder', 'animation-binder', 'texture-binder', 'vfx-binder', 'generic-binder'
 ]);
 
-const CONFIRMED_LEAF_FORMATS = new Set<string>([
-  'dcx-dflt', 'dcx-krak', 'bnd4', 'param', 'gparam', 'fmg', 'emevd', 'msb',
-  'lua-source', 'lua-bytecode', 'hks-bytecode', 'esd', 'tae', 'flver', 'tpf',
-  'dds', 'mtd', 'matbin', 'fxr'
+const FORMATS: ReadonlySet<string> = new Set<NativeFormatId>([
+  'unknown', 'dcx-dflt', 'dcx-krak', 'bnd4', 'param', 'gparam', 'fmg', 'emevd', 'msb',
+  'lua-source', 'lua-bytecode', 'hks-bytecode', 'esd', 'tae', 'flver', 'tpf', 'dds', 'mtd', 'matbin', 'fxr'
 ]);
 
-function normalizeContainerRole(role: string): ContainerRole {
-  return CONTAINER_ROLES.has(role as ContainerRole) ? (role as ContainerRole) : 'generic-binder';
+function isFormatId(value: string): value is NativeFormatId {
+  return FORMATS.has(value);
+}
+function isDcx(formatId: NativeFormatId): boolean {
+  return formatId === 'dcx-dflt' || formatId === 'dcx-krak';
+}
+function invalidTopology(): LocatorProbeOutcome {
+  return { kind: 'unsupported', reasonCode: 'native-locator-topology-invalid' };
 }
 
-function normalizeFormatId(formatId: string): Exclude<NativeFormatId, 'unknown'> {
-  if (!CONFIRMED_LEAF_FORMATS.has(formatId)) {
-    throw new Error(`probe 返回了未登记格式 ${formatId}，拒绝构造 locator。`);
-  }
-  return formatId as Exclude<NativeFormatId, 'unknown'>;
-}
-
-/**
- * 只把 Bridge-confirmed 层组装进 locator；`unknown` 层不得成为 confirmed
- * format。probe 已判 conflict/blocked 时失败关闭，不静默单选。
- */
-export function buildNativeDocumentLocator(
-  input: BuildNativeDocumentLocatorInput
-): LocatorProbeOutcome {
+export function buildNativeDocumentLocator(input: BuildNativeDocumentLocatorInput): LocatorProbeOutcome {
   const { bridgeValue } = input;
   if (bridgeValue.probeStatus === 'blocked') {
     return {
       kind: 'blocked',
       reasonCode: bridgeValue.reasonCode === 'compression-runtime-unavailable'
-        ? 'compression-runtime-unavailable'
-        : 'bridge-runtime-unavailable',
+        ? 'compression-runtime-unavailable' : 'bridge-runtime-unavailable',
       bridgeMessage: null
     };
   }
@@ -97,60 +85,93 @@ export function buildNativeDocumentLocator(
     return { kind: 'conflict', confirmedStackIds: bridgeValue.confirmedStackIds };
   }
   if (bridgeValue.probeStatus !== 'confirmed') {
-    return {
-      kind: 'unsupported',
-      reasonCode: bridgeValue.reasonCode ?? `probe-status-${bridgeValue.probeStatus}`
-    };
+    return { kind: 'unsupported', reasonCode: bridgeValue.reasonCode ?? `probe-status-${bridgeValue.probeStatus}` };
   }
 
-  const layers: NativeDocumentLocatorLayer[] = [];
-  const confirmedChildren: Array<{ layerIndex: number; stableEntryId: string }> = [];
-
+  const byIndex = new Map<number, BridgeDocumentLocatorLayerDto>();
   for (const layer of bridgeValue.layers) {
-    if (layer.formatId === 'unknown') continue;
-    const normalized = normalizeFormatId(layer.formatId);
-    if (layer.entry === null) {
-      layers.push({ layerIndex: layer.layerIndex, formatId: normalized, entry: null });
-      continue;
+    if (layer.confirmedBy !== 'bridge' || !isFormatId(layer.formatId) ||
+        !Number.isSafeInteger(layer.layerIndex) || layer.layerIndex < 0 || byIndex.has(layer.layerIndex)) {
+      return invalidTopology();
     }
-    // child 层的 parentLayerIndex 指向外层容器层（最近且索引更小的
-    // bnd4/dcx 容器根层）。
-    const parentLayer = bridgeValue.layers
-      .filter((candidate) => candidate.entry === null && candidate.layerIndex < layer.layerIndex)
-      .filter((candidate) => candidate.formatId === 'bnd4' || candidate.formatId === 'dcx-dflt' || candidate.formatId === 'dcx-krak')
-      .sort((a, b) => b.layerIndex - a.layerIndex)[0];
-    layers.push({
-      layerIndex: layer.layerIndex,
-      formatId: normalized,
-      entry: {
-        parentLayerIndex: parentLayer?.layerIndex ?? 0,
-        stableEntryId: layer.entry.stableEntryId,
-        entryIndex: layer.entry.entryIndex,
-        entryName: layer.entry.entryName,
-        expectedEntryHash: layer.entry.expectedEntryHash
-      }
-    });
-    if (normalized !== 'bnd4') {
-      confirmedChildren.push({ layerIndex: layer.layerIndex, stableEntryId: layer.entry.stableEntryId });
-    }
+    byIndex.set(layer.layerIndex, layer);
   }
 
-  const leafDocumentStableId = confirmedChildren.length > 0
-    ? confirmedChildren[confirmedChildren.length - 1]!.stableEntryId
-    : bridgeValue.leafFormatId === 'bnd4'
-      ? 'bnd4-root'
-      : `loose:${bridgeValue.leafFormatId}`;
+  let roots = 0;
+  let loosePayload: NativeDocumentLocatorLayer | undefined;
+  const bookedSlots = new Set<number>();
+  const stableIds = new Set<string>();
+  const layers: NativeDocumentLocatorLayer[] = [];
+  for (const layer of bridgeValue.layers) {
+    const { layerIndex, parentLayerIndex, entry, formatId } = layer;
+    if (!isFormatId(formatId)) return invalidTopology();
+    let outerEntry: NativeDocumentLocatorLayer['entry'] = null;
+    if (entry !== null) {
+      if (!entry || parentLayerIndex === null ||
+          byIndex.get(parentLayerIndex)?.formatId !== 'bnd4' ||
+          byIndex.get(parentLayerIndex)?.entry !== null ||
+          isDcx(formatId) ||
+          !Number.isSafeInteger(entry.entryIndex) || entry.entryIndex < 0 ||
+          !entry.stableEntryId || entry.stableEntryId !== layer.childStableId ||
+          bookedSlots.has(entry.entryIndex) || stableIds.has(entry.stableEntryId)) {
+        return invalidTopology();
+      }
+      bookedSlots.add(entry.entryIndex);
+      stableIds.add(entry.stableEntryId);
+      outerEntry = { ...entry, parentLayerIndex };
+    } else if (parentLayerIndex === null) {
+      roots += 1;
+    } else {
+      const wrapper = byIndex.get(parentLayerIndex);
+      if (!wrapper || !isFormatId(wrapper.formatId) || !isDcx(wrapper.formatId) ||
+          wrapper.parentLayerIndex !== null || wrapper.entry !== null || isDcx(formatId)) {
+        return invalidTopology();
+      }
+    }
+    const projected = { layerIndex, parentLayerIndex, formatId, entry: outerEntry };
+    if (entry === null && !isDcx(formatId)) {
+      if (loosePayload || formatId === 'unknown') return invalidTopology();
+      loosePayload = projected;
+    }
+    layers.push(projected);
+  }
+  if (roots !== 1 || !loosePayload) return invalidTopology();
 
+  let leafDocumentStableId: string;
+  if (input.selectedEntryStableId === undefined) {
+    leafDocumentStableId = loosePayload.formatId === 'bnd4' ? 'bnd4-root' : `loose:${loosePayload.formatId}`;
+  } else {
+    const selection = layers.find(layer => layer.entry?.stableEntryId === input.selectedEntryStableId);
+    if (!selection || selection.formatId === 'unknown' || selection.formatId === 'bnd4') {
+      return { kind: 'unsupported', reasonCode: 'native-slot-format-unconfirmed' };
+    }
+    leafDocumentStableId = input.selectedEntryStableId;
+  }
+
+  const role = bridgeValue.containerRole as ContainerRole;
   const locator: NativeDocumentLocator = {
-    locatorId: `locator:${input.outerResourceId}:${input.expectedOuterRevision}`,
+    // A Bridge resource ID is content-derived, not a physical file identifier.
+    locatorId: `locator:${JSON.stringify([
+      input.outerResourceId, input.outerSourceUri, input.sourceVariant, input.expectedOuterRevision,
+      bridgeValue.outerHash, leafDocumentStableId
+    ])}`,
     outerResourceId: input.outerResourceId,
     outerSourceUri: input.outerSourceUri,
     sourceVariant: input.sourceVariant,
     expectedOuterRevision: input.expectedOuterRevision,
     expectedOuterHash: bridgeValue.outerHash,
-    containerRole: normalizeContainerRole(bridgeValue.containerRole),
+    containerRole: loosePayload.formatId === 'bnd4'
+      ? (CONTAINER_ROLES.has(role) ? role : 'generic-binder') : 'none',
     layers,
     leafDocumentStableId
   };
   return { kind: 'confirmed', locator };
+}
+
+export function selectedNativeDocumentFormat(locator: NativeDocumentLocator): NativeFormatId {
+  const { leafDocumentStableId, layers } = locator;
+  const selected = layers.find(layer => layer.entry !== null && layer.entry.stableEntryId === leafDocumentStableId);
+  if (selected) return selected.formatId;
+  return layers.find(layer => layer.entry === null && !isDcx(layer.formatId) &&
+    leafDocumentStableId === (layer.formatId === 'bnd4' ? 'bnd4-root' : `loose:${layer.formatId}`))?.formatId ?? 'unknown';
 }
