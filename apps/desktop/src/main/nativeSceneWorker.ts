@@ -4,7 +4,8 @@ import type {
   NativeSceneInstance, NativeSceneSource, NativeSceneSurface, NativeSceneWorkerCommand, NativeSceneWorkerReply,
   NativeSceneWorkerValue, NativeTextureInstance
 } from './nativeSceneWorkerTypes.js';
-import { decodeNativeMapDraft, decodeNativeSkinDraft, NATIVE_MOTION_PROJECT_MAX_BYTES, type NativeMotionFootRequest, type NativeMotionResult,
+import { decodeNativeMapDraft, decodeNativeSkinDraft, NATIVE_MOTION_PROJECT_MAX_BYTES, NATIVE_SKIN_GLB_MAX_BYTES,
+  type NativeMotionFootRequest, type NativeMotionResult,
   type NativeSceneObject } from '@soulforge/shared';
 
 interface NativeMotionInstance { sample(times: number[], foot?: NativeMotionFootRequest): NativeMotionResult }
@@ -131,6 +132,11 @@ function dispatch(command: NativeSceneWorkerCommand): NativeSceneWorkerValue {
       current: scene.reviewSkinDraft(command.stamp, command.draft, command.locked) };
     case 'skin-draft-apply': return { kind: 'state', state: scene.applySkinDraft(command.stamp, command.draft, command.locked) };
     case 'skin-vertex': return { kind: 'skin-vertex', vertex: scene.skinVertex(command.stamp, command.slot) };
+    case 'skin-glb-export': {
+      const glb = scene.exportSkinGlb(command.stamp);
+      if (glb.byteLength > NATIVE_SKIN_GLB_MAX_BYTES) throw new Error('SCENE_Capacity');
+      return { kind: 'skin-glb', stamp: command.stamp, glb };
+    }
     case 'skin-rig': return { kind: 'skin-rig', rig: scene.skinRig(command.stamp) };
     case 'skin-transfer': return { kind: 'state', state: scene.skinTransfer(command.stamp, command.slot,
       command.donor, command.receiver, command.units, command.locked) };

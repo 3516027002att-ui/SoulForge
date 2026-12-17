@@ -53,6 +53,9 @@ export interface NativeSceneChange {
   key: NativeSceneKey; field: NativeSceneField; before: number; after: number;
 }
 
+/** Upper bound for the standalone, self-contained skin GLB. */
+export const NATIVE_SKIN_GLB_MAX_BYTES = 24 * 1024 * 1024;
+
 /** A portable, inert field delta. Session IDs and native file access stay in the host. */
 export const NATIVE_SCENE_DRAFT_MAX_BYTES = 1024 * 1024;
 export interface NativeDraftSource {
@@ -234,6 +237,7 @@ export type NativeSceneRequest =
   | { kind: 'skin-motion-close'; lease: string; stamp: NativeSceneStamp }
   | { kind: 'skin-vertex'; lease: string; stamp: NativeSceneStamp; slot: number }
   | { kind: 'skin-rig'; lease: string; stamp: NativeSceneStamp }
+  | { kind: 'skin-glb-export'; lease: string; stamp: NativeSceneStamp }
   | { kind: 'skin-transfer'; lease: string; stamp: NativeSceneStamp; slot: number; donor: number; receiver: number; units: number; locked: number[] }
   | { kind: 'skin-pose'; lease: string; stamp: NativeSceneStamp; bone: number; degrees: number }
   | { kind: 'undo' | 'redo'; lease: string; stamp: NativeSceneStamp };
@@ -266,6 +270,7 @@ export type NativeSceneReply =
   | { ok: true; kind: 'skin-draft-review'; current: NativeWeightReview[] }
   | { ok: true; kind: 'skin-vertex'; vertex: NativeSkinVertex }
   | { ok: true; kind: 'skin-rig'; rig: NativeSceneRigDefinition }
+  | { ok: true; kind: 'skin-glb'; stamp: NativeSceneStamp; glb: Uint8Array }
   | { ok: true; kind: 'draft'; resource: string; revision: string; changes: NativeSceneChange[]; weights?: NativeSkinChange[] }
   | { ok: true; kind: 'map-draft'; draft: NativeMapDraft }
   | { ok: true; kind: 'map-draft-review'; current: number[] }
@@ -484,7 +489,7 @@ export function decodeNativeSceneRequest(input: unknown): NativeSceneRequest {
     case 'present': return { kind, lease, frame: frame(r.frame) };
     case 'pick': return { kind, lease, frame: frame(r.frame), sequence: id(r.sequence), x: natural(r.x, 2048), y: natural(r.y, 2048) };
     case 'select': return { kind, lease, stamp: stamp(r.stamp), key: r.key === null ? null : key(r.key) };
-    case 'undo': case 'redo': case 'skin-rig': case 'rehearse-map': return { kind, lease, stamp: stamp(r.stamp) };
+    case 'undo': case 'redo': case 'skin-rig': case 'skin-glb-export': case 'rehearse-map': return { kind, lease, stamp: stamp(r.stamp) };
     case 'skin-vertex': return { kind, lease, stamp: stamp(r.stamp), slot: natural(r.slot, 99_999) };
     case 'skin-pose': return { kind, lease, stamp: stamp(r.stamp), bone: natural(r.bone, 511), degrees: number(r.degrees) };
     case 'skin-transfer': {

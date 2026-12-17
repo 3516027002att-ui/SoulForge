@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactElement } from 'react';
 import type { NativeSceneRequest, NativeSceneState, NativeSkinVertex } from '@soulforge/shared';
 import { NativeSkinDraftExchange } from './NativeSkinDraftExchange.js';
+import { NativeSkinExport } from './NativeSkinExport.js';
 import type { NativeSceneDispatch } from './NativeSceneCanvas.js';
 
 async function exportSkeleton(
@@ -26,6 +27,8 @@ async function exportSkeleton(
 
 export function NativeSkinControls(props: {
   lease: string;
+  mesh: number;
+  revision: string;
   state: NativeSceneState;
   busy: boolean;
   exchange: boolean;
@@ -70,6 +73,8 @@ export function NativeSkinControls(props: {
       lease={lease} state={state} locked={locked} busy={props.busy} send={send} mutate={props.mutate} fail={fail} />}
     <button type="button" disabled={props.busy}
       onClick={() => void exportSkeleton(send, lease, state.stamp, fail)}>导出目标骨架</button>
+    <NativeSkinExport send={send} lease={lease} stamp={state.stamp} mesh={props.mesh}
+      revision={props.revision} busy={props.busy} fail={fail} />
     {!!locked.length && <div>
       <p>已锁定骨骼 {locked.join('、')}</p>
       <button type="button" disabled={props.busy} onClick={() => setLocked([])}>解除全部锁定</button>

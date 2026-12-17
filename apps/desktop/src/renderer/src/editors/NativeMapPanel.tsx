@@ -349,7 +349,8 @@ export function NativeMapPanel({ invoke, resource, label, exit, mode = 'map' }: 
           {state?.pickedSurface && <p>
             {state.pickedSurface.mapIdentity && <>网格 {state.pickedSurface.mapIdentity.mesh} · 原材质槽 {state.pickedSurface.mapIdentity.materialSlot} · </>}面集 {state.pickedSurface.faceSet} · 原索引起点 {state.pickedSurface.primitiveStart}
           </p>}
-          {mode === 'model' && opened && state && <NativeSkinControls key={'skin:' + opened.lease} lease={opened.lease} state={state} exchange={exchange} playing={playing}
+          {mode === 'model' && opened && state && <NativeSkinControls key={'skin:' + opened.lease} lease={opened.lease}
+            mesh={mesh} revision={opened.revision} state={state} exchange={exchange} playing={playing}
             busy={busy} send={send} mutate={mutate} fail={fail} />}
           {mode === 'model' && opened && state && <NativeMaterialPreview key={opened.lease}
             lease={opened.lease} state={state} busy={busy} mutate={mutate} fail={fail} />}

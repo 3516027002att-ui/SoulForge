@@ -141,8 +141,16 @@ test('desktop worker retains map drafts, publishes exact surfaces, evaluates mot
       joints: Buffer.from([0,0,1,0,0,0,0,0, 0,0,1,0,0,0,0,0, 0,0,1,0,0,0,0,0]) } }],
   };
   const model = await ask({ kind: 'initialize', projection });
+  const bind = await ask({ kind: 'skin-glb-export', stamp: model.state.stamp });
+  assert.equal(bind.kind, 'skin-glb');
+  assert.deepEqual(bind.stamp, model.state.stamp);
+  assert.equal(Buffer.from(bind.glb).toString('ascii', 0, 4), 'glTF');
+
   const transfer = { kind: 'skin-transfer', slot: 2, donor: 0, receiver: 1, units: 5, locked: [] };
   const changed = await ask({ ...transfer, stamp: model.state.stamp });
+  await assert.rejects(ask({ kind: 'skin-glb-export', stamp: model.state.stamp }), /StaleState/);
+  const edited = await ask({ kind: 'skin-glb-export', stamp: changed.state.stamp });
+  assert.notDeepEqual(edited.glb, bind.glb);
   const exported = await ask({ kind: 'skin-draft-export', stamp: changed.state.stamp });
   assert.equal(exported.kind, 'skin-draft');
   assert.equal(exported.draft.source.mount, undefined);

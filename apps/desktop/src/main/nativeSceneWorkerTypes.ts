@@ -76,6 +76,7 @@ export type NativeSceneWorkerValue =
   | { kind: 'skin-draft-review'; current: NativeWeightReview[] }
   | { kind: 'skin-vertex'; vertex: NativeSkinVertex }
   | { kind: 'skin-rig'; rig: NativeSceneRigDefinition }
+  | { kind: 'skin-glb'; stamp: NativeSceneStamp; glb: Uint8Array }
   | { kind: 'draft'; changes: NativeSceneChange[]; weights?: NativeSkinChange[] };
 export type NativeSceneWorkerReply =
   | { id: number; ok: true; value: NativeSceneWorkerValue }
@@ -105,6 +106,7 @@ export interface NativeSceneInstance {
   skinTransfer(stamp: NativeSceneStamp, slot: number, donor: number, receiver: number,
     units: number, locked: number[]): NativeSceneState;
   skinPose(stamp: NativeSceneStamp, bone: number, degrees: number): NativeSceneState;
+  exportSkinGlb(stamp: NativeSceneStamp): Buffer;
   exportSkinDraft(stamp: NativeSceneStamp): NativeSkinDraft;
   reviewSkinDraft(stamp: NativeSceneStamp, draft: NativeSkinDraft, locked: number[]): NativeWeightReview[];
   applySkinDraft(stamp: NativeSceneStamp, draft: NativeSkinDraft, locked: number[]): NativeSceneState;

@@ -241,6 +241,140 @@ test('a rejected motion replacement keeps the prior sample, mesh, root provenanc
   assert.equal(manual.dirty, false);
 });
 
+// Parse the exported standard container independently from the Rust writer.
+function readBindGlb(input) {
+  const bytes = Buffer.from(input);
+  assert.equal(bytes.toString('ascii', 0, 4), 'glTF');
+  assert.equal(bytes.readUInt32LE(4), 2);
+  assert.equal(bytes.readUInt32LE(8), bytes.length);
+  const headerEnd = 20 + bytes.readUInt32LE(12);
+  assert.equal(headerEnd % 4, 0);
+  assert.equal(bytes.toString('ascii', 16, 20), 'JSON');
+  const header = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(20, headerEnd)));
+  const bin = bytes.subarray(headerEnd + 8);
+  assert.equal(bytes.readUInt32LE(headerEnd), bin.length);
+  assert.equal(bytes.toString('ascii', headerEnd + 4, headerEnd + 8), 'BIN\0');
+  assert.deepEqual(header.buffers, [{ byteLength: bin.length }]);
+  for (const view of header.bufferViews) {
+    assert.equal(view.buffer, 0);
+    assert.equal(view.byteOffset % 4, 0);
+    assert.ok(view.byteOffset + view.byteLength <= bin.length);
+  }
+  const read = (accessor, row) => {
+    const spec = header.accessors[accessor];
+    const view = header.bufferViews[spec.bufferView];
+    const count = { VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16, SCALAR: 1 }[spec.type];
+    const [size, method] = { 5121: [1, 'readUInt8'], 5123: [2, 'readUInt16LE'],
+      5125: [4, 'readUInt32LE'], 5126: [4, 'readFloatLE'] }[spec.componentType];
+    const start = (spec.byteOffset ?? 0) + row * (view.byteStride ?? count * size);
+    assert.ok(row >= 0 && row < spec.count && start + count * size <= view.byteLength);
+    return Array.from({ length: count }, (_, i) => bin[method](view.byteOffset + start + i * size));
+  };
+  return { header, bin, read };
+}
+
+test('GLB keeps bind vertices, source face IDs, UVs, inverse binds and edited weights independent of playback', () => {
+  const { row, mesh, bones } = skinnedTriangle();
+  const source = { ...SOURCE, revision: 'f'.repeat(64) };
+  bones[0].translation[0] = 2;
+  bones[0].referenceFkMatrix[12] = 2;
+  bones[1].translation[1] = 4;
+  bones[1].referenceFkMatrix[12] = 2;
+  bones[1].referenceFkMatrix[13] = 4;
+  bones[1].name = '左 "手"';
+  bones.reverse();
+  mesh.uvSets = [Buffer.from(new Float32Array([0,1, 1,0, 0.5,-0.25]).buffer)];
+  mesh.materialSource = { slot: 3, name: 'private-material', shader: 'private-shader', textures: [] };
+  const scene = new NativeScene(source, [row], [mesh]);
+  const start = scene.state();
+  const original = scene.exportSkinGlb(start.stamp);
+  const changed = scene.skinTransfer(start.stamp, 1, 0, 1, 10, []);
+  assert.throws(() => scene.exportSkinGlb(start.stamp), /StaleState/);
+  const edited = scene.exportSkinGlb(changed.stamp);
+  const project = matchedProject(scene);
+  const opened = scene.skinMotionOpen(changed.stamp, project);
+  const posed = scene.skinMotionSeek(opened.stamp, .5, true);
+  assert.deepEqual(scene.exportSkinGlb(posed.stamp), edited);
+  assert.deepEqual(scene.state(), posed);
+  assert.notDeepEqual(edited, original);
+  const { header, bin, read } = readBindGlb(edited);
+  const primitive = header.meshes[0].primitives[0];
+  const attr = primitive.attributes;
+  const skin = header.skins[header.nodes[0].skin];
+  const joints = skin.joints.map(i => header.nodes[i]);
+  assert.deepEqual(joints.map(j => j.extras.slot), [1, 0]);
+  assert.equal(joints[0].name, '左 "手"');
+  assert.deepEqual(header.nodes[skin.skeleton].children, [skin.joints[1]]);
+  assert.deepEqual(joints[1].children, [skin.joints[0]]);
+  // Inversion can produce negative zero in a computed matrix.
+  const inverse = row => read(skin.inverseBindMatrices, row).map(n => n === 0 ? 0 : n);
+  assert.deepEqual(inverse(0), [1,0,0,0, 0,1,0,0, 0,0,1,0, -2,-4,0,1]);
+  assert.deepEqual(inverse(1).slice(12), [-2,0,0,1]);
+  assert.deepEqual(read(attr.POSITION, 1), [1,-1,0]);
+  assert.deepEqual(header.accessors[attr.POSITION].min, [-1,-1,0]);
+  assert.deepEqual(header.accessors[attr.POSITION].max, [1,1,0]);
+  assert.deepEqual(read(attr.TEXCOORD_0, 2), [0.5,-0.25]);
+  assert.equal(header.accessors[attr.WEIGHTS_0].normalized, true);
+  assert.equal(header.accessors[attr.WEIGHTS_0].componentType, 5121);
+  assert.deepEqual(read(attr.JOINTS_0, 1), [1,0,0,0]);
+  assert.deepEqual(read(attr.WEIGHTS_0, 1), [90,165,0,0]);
+  assert.deepEqual(read(attr.WEIGHTS_0, 2), [100,155,0,0]);
+  assert.deepEqual([0,1,2].map(i => read(primitive.indices, i)[0]), [0,1,2]);
+  assert.equal(primitive.extras.mesh, 2);
+  assert.equal(primitive.extras.faceSet, 7);
+  assert.equal(primitive.extras.sourceRevision, source.revision);
+  assert.equal(bin.readUInt32LE(header.bufferViews[primitive.extras.sourcePrimitiveView].byteOffset), 6);
+  assert.doesNotMatch(JSON.stringify(header), /private-|map-sample|mount-sample|wrapper-v1|\.dds|animations/);
+  const undone = scene.undo(posed.stamp);
+  assert.deepEqual(scene.exportSkinGlb(undone.stamp), original);
+  assert.deepEqual(scene.exportSkinGlb(scene.redo(undone.stamp).stamp), edited);
+  assert.throws(() => make().exportSkinGlb(undone.stamp), /StaleState/);
+  const unbound = make();
+  assert.throws(() => unbound.exportSkinGlb(unbound.state().stamp), /UnsupportedField/);
+});
+
+test('a GLB consumer reconstructs native posed bounds with noncommuting joint rotations and parent scale', () => {
+  const { row, mesh, bones } = skinnedTriangle();
+  Object.assign(bones[0], { rotation: [0,0,Math.PI / 2], scale: [2,1,1],
+    referenceFkMatrix: [0,2,0,0, -1,0,0,0, 0,0,1,0, 0,0,0,1] });
+  Object.assign(bones[1], { translation: [3,1,0], rotation: [Math.PI / 2,0,0],
+    referenceFkMatrix: [0,2,0,0, 0,0,1,0, 1,0,0,0, -1,6,0,1] });
+  const scene = new NativeScene({ ...SOURCE, revision: 'c'.repeat(64) }, [row], [mesh]);
+  const changed = scene.skinTransfer(scene.state().stamp, 0, 0, 1, 12, []);
+  const { header, read } = readBindGlb(scene.exportSkinGlb(changed.stamp));
+  const skin = header.skins[0];
+  const attr = header.meshes[0].primitives[0].attributes;
+  const [root, child] = skin.joints.map(id => header.nodes[id]);
+  // Apply a glTF local TRS to a point using quaternion vector rotation.
+  const cross = (a, b) => [a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2], a[0]*b[1] - a[1]*b[0]];
+  const apply = (node, point) => {
+    const v = point.map((n, i) => n * node.scale[i]);
+    const q = node.rotation;
+    const t = cross(q, v);
+    const u = cross(q, t);
+    return v.map((n, i) => node.translation[i] + n + 2 * (q[3] * t[i] + u[i]));
+  };
+  const posed = scene.skinPose(changed.stamp, 1, 90);
+  const points = [0,1,2].map(vertex => {
+    const [x,y,z] = read(attr.POSITION, vertex);
+    const weights = read(attr.WEIGHTS_0, vertex);
+    const result = [0,0,0];
+    read(attr.JOINTS_0, vertex).forEach((joint, lane) => {
+      if (!weights[lane]) return;
+      const m = read(skin.inverseBindMatrices, joint);
+      const p = [0,1,2].map(i => m[i]*x + m[i+4]*y + m[i+8]*z + m[i+12]);
+      // The preview rotates the child by +90 degrees around its local Y.
+      const v = apply(root, joint === 1 ? apply(child, [p[2], p[1], -p[0]]) : p);
+      v.forEach((n, i) => { result[i] += n * weights[lane] / 255; });
+    });
+    return result;
+  });
+  for (const bound of ['min', 'max']) for (let i = 0; i < 3; i++) {
+    const value = Math[bound](...points.map(p => p[i]));
+    assert.ok(Math.abs(value - posed.skinBounds[bound][i]) < 1e-5);
+  }
+});
+
 test('material preview uses original UV without changing raw FLVER or skin draft state', () => {
   const floats = values => {
     const bytes = Buffer.alloc(values.length * 4);

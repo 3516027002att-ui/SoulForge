@@ -241,6 +241,11 @@ impl Rig {
             })
     }
 
+    /// Dense palette indices in parent-before-child order.
+    pub(crate) fn hierarchy(&self) -> impl Iterator<Item = (usize, Option<usize>)> + '_ {
+        self.order.iter().map(|&i| (i, self.parents[i]))
+    }
+
     pub(crate) fn slot_id(&self, index: usize) -> u32 {
         self.ids[index]
     }

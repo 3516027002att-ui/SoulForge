@@ -456,6 +456,17 @@ impl NativeScene {
     }
 
     #[napi]
+    pub fn export_skin_glb(&self, stamp: NativeStamp) -> Result<Buffer> {
+        self.assert_current(stamp.try_into()?)?;
+        let (mesh, face_set) = skin_draft::surface(self)?;
+        let uv_sets = self
+            .material
+            .as_ref()
+            .map_or(&[][..], |material| material.uv.as_slice());
+        self.skin_view()?.export_glb(mesh, face_set, uv_sets)
+    }
+
+    #[napi]
     pub fn export_skin_draft(&self, stamp: NativeStamp) -> Result<NativeSkinDraft> {
         self.assert_current(stamp.try_into()?)?;
         NativeSkinDraft::capture(self)

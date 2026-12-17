@@ -66,7 +66,7 @@ pub struct NativeSkinDraft {
     pub weights: Vec<NativeWeightChange>,
 }
 
-fn surface(host: &NativeScene) -> Result<(u32, u32)> {
+pub(crate) fn surface(host: &NativeScene) -> Result<(u32, u32)> {
     let draw = host.skin_view()?.draw;
     let key = host.draws[draw].key;
     let face_set = host

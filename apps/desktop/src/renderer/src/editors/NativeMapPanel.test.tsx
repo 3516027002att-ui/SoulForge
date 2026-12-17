@@ -207,3 +207,110 @@ test('model exchange invalidates a review on a lock change and merges the entire
     await act(async () => rendered.unmount());
   }
 });
+
+// A valid one-joint triangle inside a larger Node buffer. Only the view
+// belongs in the download, even when the underlying bytes are shared.
+function skinFile(sourceRevision: string) {
+  const json = JSON.stringify({
+    asset: { version: '2.0' }, scene: 0, scenes: [{ nodes: [0, 1] }],
+    nodes: [{ mesh: 0, skin: 0 }, { children: [2] }, { extras: { slot: 1 } }],
+    skins: [{ skeleton: 1, joints: [2], inverseBindMatrices: 4 }],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0, JOINTS_0: 1, WEIGHTS_0: 2 }, indices: 3,
+      extras: { sourceRevision, mesh: 0, faceSet: 7, space: 'bind-model', sourcePrimitiveView: 3,
+        sourcePrimitiveEncoding: 'uint32-le' } }] }],
+    buffers: [{ byteLength: 152 }],
+    bufferViews: [
+      { buffer: 0, byteOffset: 0, byteLength: 72, byteStride: 24, target: 34962 },
+      { buffer: 0, byteOffset: 72, byteLength: 12, target: 34963 },
+      { buffer: 0, byteOffset: 84, byteLength: 64 }, { buffer: 0, byteOffset: 148, byteLength: 4 },
+    ],
+    accessors: [
+      { bufferView: 0, byteOffset: 0, componentType: 5126, type: 'VEC3', count: 3, min: [0,0,0], max: [1,1,0] },
+      { bufferView: 0, byteOffset: 12, componentType: 5123, type: 'VEC4', count: 3 },
+      { bufferView: 0, byteOffset: 20, componentType: 5121, type: 'VEC4', count: 3, normalized: true },
+      { bufferView: 1, componentType: 5125, type: 'SCALAR', count: 3 },
+      { bufferView: 2, componentType: 5126, type: 'MAT4', count: 1 },
+    ],
+  });
+  const header = json.padEnd(Math.ceil(json.length / 4) * 4);
+  const bin = header.length + 28;
+  const file = Buffer.alloc(bin + 152 + 12).subarray(8, bin + 152 + 8);
+  file.write('glTF'); file.writeUInt32LE(2, 4); file.writeUInt32LE(file.length, 8);
+  file.writeUInt32LE(header.length, 12); file.write('JSON', 16); file.write(header, 20);
+  file.writeUInt32LE(152, bin - 8); file.write('BIN\0', bin - 4);
+  file.writeFloatLE(1, bin + 24); file.writeFloatLE(1, bin + 52);
+  for (let i = 0; i < 3; i++) { file[bin + i * 24 + 20] = 255; file.writeUInt32LE(i, bin + 72 + i * 4); }
+  for (let i = 0; i < 4; i++) file.writeFloatLE(1, bin + 84 + i * 20);
+  return file;
+}
+
+test('skin download rejects broken results and ignores a reply after the model is closed', async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: new EventTarget() });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'window', previous);
+    else Reflect.deleteProperty(globalThis, 'window');
+  });
+  const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  const files: string[] = [];
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: {
+    createElement: () => ({ download: '', click() { files.push(this.download); } }),
+  } });
+  t.after(() => {
+    if (previousDocument) Object.defineProperty(globalThis, 'document', previousDocument);
+    else Reflect.deleteProperty(globalThis, 'document');
+  });
+  const blobs: Blob[] = [];
+  t.mock.method(URL, 'createObjectURL', (blob: Blob) => { blobs.push(blob); return 'blob:skin'; });
+  const stamp = { scene: '9', serial: '3' };
+  const revision = '8'.repeat(64);
+  const replies: Array<(result: Awaited<ReturnType<NativeSceneDispatch>>) => void> = [];
+  const send: NativeSceneDispatch = async request => {
+    switch (request.kind) {
+      case 'open-model': return { ok: true, kind: 'opened', lease: 'm', revision, total: 1, omitted: 0,
+        state: { stamp, dirty: false, canUndo: false, canRedo: false, skinAvailable: true } };
+      case 'list': return { ok: true, kind: 'list', rows: [] };
+      case 'skin-glb-export':
+        assert.deepEqual(request, { kind: 'skin-glb-export', lease: 'm', stamp });
+        return new Promise(resolve => replies.push(resolve));
+      case 'park': return { ok: true, kind: 'parked' };
+      default: throw new Error('unexpected ' + request.kind);
+    }
+  };
+  let rendered!: ReactTestRenderer;
+  await act(async () => {
+    rendered = TestRenderer.create(<NativeMapPanel mode="model" resource="file://chr/test.flver" label="sample"
+      invoke={send} exit={() => {}} />);
+  });
+  const exportButton = () => rendered.root.findAllByType('button').find(b => b.props.children === '导出绑定皮肤 GLB');
+  try {
+    assert.ok(exportButton());
+    await act(async () => { exportButton()!.props.onClick(); exportButton()!.props.onClick(); });
+    assert.equal(replies.length, 1);
+    assert.equal(exportButton()!.props.disabled, true);
+    await act(async () => replies.shift()!({ ok: true, kind: 'skin-glb', stamp, glb: new Uint8Array(32) }));
+    assert.equal(blobs.length, 0);
+    assert.equal(exportButton()!.props.disabled, false);
+    assert.match(JSON.stringify(rendered.toJSON()), /未通过.*校验/);
+    const valid = skinFile(revision);
+    const missingIndices = skinFile(revision);
+    missingIndices.write('9', missingIndices.indexOf('"indices":3') + '"indices":'.length);
+    for (const bad of [skinFile('a'.repeat(64)), missingIndices]) {
+      await act(async () => { exportButton()!.props.onClick(); });
+      await act(async () => replies.shift()!({ ok: true, kind: 'skin-glb', stamp, glb: bad }));
+      assert.equal(blobs.length, 0);
+    }
+    await act(async () => { exportButton()!.props.onClick(); });
+    await act(async () => replies.shift()!({ ok: true, kind: 'skin-glb', stamp, glb: valid }));
+    assert.deepEqual(files, ['SoulForge-皮肤-0-88888888.glb']);
+    assert.ok(blobs[0]);
+    assert.deepEqual(Buffer.from(await blobs[0].arrayBuffer()), valid);
+    await act(async () => { exportButton()!.props.onClick(); });
+    assert.equal(replies.length, 1);
+  } finally {
+    await act(async () => rendered.unmount());
+  }
+  await act(async () => replies.shift()!({ ok: true, kind: 'skin-glb', stamp, glb: skinFile(revision) }));
+  assert.equal(blobs.length, 1);
+  assert.equal(files.length, 1);
+});

@@ -7,8 +7,8 @@ use crate::wire::{invalid, rejected};
 use napi::{Result, bindgen_prelude::Buffer};
 use napi_derive::napi;
 use soulforge_scene::{
-    BoneSlot, LocalPose, Mesh, Pose, Rig, RootSample, SkinDraft, SkinVertex, VertexSpace,
-    WeightChange, WeightOperation, WeightReview,
+    BindExport, BoneSlot, LocalPose, Mesh, Pose, Rig, RootSample, SkinDraft, WeightChange,
+    WeightOperation, WeightReview,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -153,28 +153,14 @@ impl SkinPreview {
             }
         }
 
-        let mut vertices = Vec::with_capacity(len);
-        for (i, (pos, weights)) in mesh
-            .positions()
-            .iter()
-            .zip(input.weights.chunks_exact(4))
-            .enumerate()
-        {
-            let bone_ids = std::array::from_fn(|lane| {
-                let at = i * 8 + lane * 2;
-                (weights[lane] > 0).then(|| {
-                    u32::from(u16::from_le_bytes([input.joints[at], input.joints[at + 1]]))
-                })
-            });
-            vertices.push(SkinVertex {
-                slot: i as u32,
-                bones: bone_ids,
-                position: pos.map(f64::from),
-                space: VertexSpace::BindModel,
-                weights: [weights[0], weights[1], weights[2], weights[3]],
-            });
-        }
-        let draft = SkinDraft::new(revision, Arc::clone(&rig), vertices).map_err(rejected)?;
+        let draft = SkinDraft::bind_mesh(
+            revision,
+            Arc::clone(&rig),
+            Arc::clone(&mesh),
+            &input.weights,
+            &input.joints,
+        )
+        .map_err(rejected)?;
         Ok(Self {
             draw,
             reference: mesh,
@@ -208,6 +194,26 @@ impl SkinPreview {
             })
             .collect();
         Ok(PreviewVertex { slot, lanes })
+    }
+
+    pub fn export_glb(
+        &self,
+        mesh: u32,
+        face_set: u32,
+        uv_sets: &[Arc<[[f32; 2]]>],
+    ) -> Result<Buffer> {
+        self.draft
+            .export_bind_glb(
+                self.draft.stamp(),
+                BindExport {
+                    mesh,
+                    face_set,
+                    labels: &self.labels,
+                    uv_sets,
+                },
+            )
+            .map(Into::into)
+            .map_err(rejected)
     }
 
     pub fn reference_rig(&self) -> Result<NativeExportRig> {

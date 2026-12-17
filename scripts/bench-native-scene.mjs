@@ -161,6 +161,18 @@ try {
   assert.equal(digest(resultFrame.rgba), animated);
   assert.deepEqual(active.state.skinMotion, state.skinMotion);
   console.log('motion digest', animated);
+
+  // One-off export is never on the playback path. Include structured
+  // cloning in the worker measurement and compare complete file bytes.
+  let direct, snapshot;
+  await measure('bind GLB generation', () => { direct = scene.exportSkinGlb(state.stamp); }, 24);
+  await measure('production worker bind GLB + round trip', async () => {
+    snapshot = await ask({ kind: 'skin-glb-export', stamp: active.state.stamp });
+  }, 24);
+  assert.equal(snapshot.kind, 'skin-glb');
+  assert.deepEqual(snapshot.stamp, active.state.stamp);
+  assert.equal(digest(snapshot.glb), digest(direct));
+  console.log('bind GLB digest', digest(direct), 'bytes', direct.byteLength);
 } finally {
   await worker.terminate();
 }

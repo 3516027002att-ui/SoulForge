@@ -29,6 +29,29 @@ original vertices. Transfer encoded units between active lanes, lock bones, or
 rotate a receiving bone to check deformation. Returning to the reference pose
 keeps weight edits. Unsupported skins remain static.
 
+## Save a skinned mesh
+
+Open a verified skin and choose **导出绑定皮肤 GLB**. The standalone glTF 2.0
+file contains the current face set in bind-model coordinates, stored triangle
+order, up to four available UV sets, reference joint hierarchy, inverse bind
+matrices and current four-byte weight vectors. The export keeps projected
+axes, units and winding. It omits pose adjustments, motion, textures, shaders
+and local paths. Share only the content you have permission to distribute.
+For a much smaller edit-only file use **草稿交换**.
+
+Each glTF joint node carries its physical slot in `extras.slot`. Vertex order
+matches the projection. A primitive's `extras` records `sourceRevision`, `mesh`,
+`faceSet`, `space` and `sourcePrimitiveView`. The latter indexes a buffer view
+of little-endian u32 original index starts in triangle order. General-purpose
+viewers may ignore these extra fields. Keep the draft JSON for reapplication.
+
+The adapter binds projected positions, weights and joint slots directly to
+the draft in one pass. The original mesh is shared by reference. Export visits
+joints, vertices and triangles in linear time, with temporary storage for the
+joint hierarchy and JSON directory plus a single output buffer capped at
+24 MiB. The worker serializes access with edits. A stale reply, duplicate
+active influence or unrepresentable float32 bind transform cancels export.
+
 ## Preview a motion on the mesh
 
 1. Open the target FLVER mesh as above and choose **导出目标骨架**.
@@ -55,8 +78,8 @@ for the sampler and four-lane skin kernel. For the adapter and worker, run
 `node scripts/bench-native-scene.mjs` at the repository root. Compare builds
 on the same machine with an idle CPU. Both probes warm up first, print sample
 percentiles and report output checksums. The Node probe checks matching pixels
-between direct and worker calls. Its MessageChannel measurements isolate
-structured cloning and ownership transfer within Node. They exclude Electron
+and matching GLB bytes between direct and worker calls. Its MessageChannel
+measurements isolate structured cloning and ownership transfer within Node. They exclude Electron
 IPC, display refresh and GPU work.
 
 Sampling uses hierarchy order and binary search within each keyed track.

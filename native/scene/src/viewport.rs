@@ -45,6 +45,10 @@ impl Mesh {
         &self.positions
     }
 
+    pub(crate) fn triangles(&self) -> &[Triangle] {
+        &self.triangles
+    }
+
     pub fn triangle_count(&self) -> usize {
         self.triangles.len()
     }

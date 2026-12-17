@@ -1,6 +1,9 @@
 //! Narrow editable skin contract: known four-lane UNORM8 weights summing to
 //! 255, already bound original slots, explicitly known vertex space.
 
+mod glb;
+pub use glb::{BindExport, MAX_SKIN_GLB_BYTES};
+
 use crate::document::next_scene_id;
 use crate::rig::{Pose, Rig, RigError};
 use crate::{Mesh, StateStamp};
@@ -132,6 +135,7 @@ pub struct SkinDraft {
     stamp: StateStamp,
     index: VertexIndex,
     data: Vec<Vertex>,
+    bind_mesh: Option<Arc<Mesh>>,
     changed: BTreeSet<u32>,
     changed_lanes: usize,
     history: VecDeque<WeightGroup>,
@@ -140,19 +144,24 @@ pub struct SkinDraft {
 }
 
 impl SkinDraft {
+    fn check_limits(revision: &str, rig: &Rig, len: usize) -> Result<(), RigError> {
+        if revision.is_empty()
+            || revision.len() > 1024
+            || len > MAX_SKIN_VERTICES
+            || rig.len() > usize::from(UNUSED)
+        {
+            return Err(RigError::Capacity);
+        }
+        Ok(())
+    }
+
     pub fn new(
         revision: String,
         rig: Arc<Rig>,
         vertices: Vec<SkinVertex>,
     ) -> Result<Self, RigError> {
-        if revision.is_empty()
-            || revision.len() > 1024
-            || vertices.len() > MAX_SKIN_VERTICES
-            || rig.len() > usize::from(UNUSED)
-        {
-            return Err(RigError::Capacity);
-        }
-        let mut index = if vertices
+        Self::check_limits(&revision, &rig, vertices.len())?;
+        let index = if vertices
             .iter()
             .enumerate()
             .all(|(i, v)| i == v.slot as usize)
@@ -161,6 +170,56 @@ impl SkinDraft {
         } else {
             VertexIndex::Sparse(HashMap::with_capacity(vertices.len()))
         };
+        Self::compile(revision, rig, index, vertices.into_iter(), None)
+    }
+
+    /// Bind a Bridge projection in physical vertex order. The immutable bind mesh
+    /// is both the source of positions and the only topology eligible for export.
+    /// Projected joints are four little-endian u16 slots per vertex.
+    pub fn bind_mesh(
+        revision: String,
+        rig: Arc<Rig>,
+        mesh: Arc<Mesh>,
+        weights: &[u8],
+        joints: &[u8],
+    ) -> Result<Self, RigError> {
+        let len = mesh.positions().len();
+        Self::check_limits(&revision, &rig, len)?;
+        if weights.len() != len * 4 || joints.len() != len * 8 {
+            return Err(RigError::UnsupportedWeights);
+        }
+        // Compile directly into the palette. No second vertex-sized input Vec.
+        let vertices = mesh.positions().iter().enumerate().map(|(i, position)| {
+            let weights = std::array::from_fn(|lane| weights[4 * i + lane]);
+            let bones = std::array::from_fn(|lane| {
+                let at = 8 * i + 2 * lane;
+                (weights[lane] > 0)
+                    .then(|| u32::from(u16::from_le_bytes([joints[at], joints[at + 1]])))
+            });
+            SkinVertex {
+                slot: i as u32,
+                position: position.map(f64::from),
+                space: VertexSpace::BindModel,
+                bones,
+                weights,
+            }
+        });
+        Self::compile(
+            revision,
+            rig,
+            VertexIndex::Dense(len),
+            vertices,
+            Some(Arc::clone(&mesh)),
+        )
+    }
+
+    fn compile(
+        revision: String,
+        rig: Arc<Rig>,
+        mut index: VertexIndex,
+        vertices: impl ExactSizeIterator<Item = SkinVertex>,
+        bind_mesh: Option<Arc<Mesh>>,
+    ) -> Result<Self, RigError> {
         let mut data = Vec::with_capacity(vertices.len());
         for vertex in vertices {
             if vertex.space == VertexSpace::BakedPreview {
@@ -216,6 +275,7 @@ impl SkinDraft {
             },
             index,
             data,
+            bind_mesh,
             changed: BTreeSet::new(),
             changed_lanes: 0,
             history: VecDeque::new(),

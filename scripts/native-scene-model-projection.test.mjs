@@ -51,7 +51,9 @@ test('skin motion requests bind the scene stamp, finite time, project size and e
   const open = { ...base, kind: 'skin-motion-open', project: '{"schema":1}' };
   const seek = { ...base, kind: 'skin-motion-seek', time: .5, placeRoot: false };
   const close = { ...base, kind: 'skin-motion-close' };
-  for (const request of [open, seek, close]) {
+  const glb = { ...base, kind: 'skin-glb-export' };
+  assert.deepEqual(decodeNativeSceneRequest({ ...glb, output: 'ignored', source: 'ignored' }), glb);
+  for (const request of [open, seek, close, glb]) {
     assert.deepEqual(decodeNativeSceneRequest(request), request);
     assert.throws(() => decodeNativeSceneRequest({ ...request, stamp: undefined }));
     assert.throws(() => decodeNativeSceneRequest({ ...request, lease: '' }));
